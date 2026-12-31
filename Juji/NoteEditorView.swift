@@ -124,11 +124,7 @@ struct NoteEditorView: View {
     }
 
     private func editor(note: Note) -> some View {
-        ZStack(alignment: .bottom) {
-            Color(.systemGroupedBackground).ignoresSafeArea()
-                .onTapGesture { dismissKeyboard() }
-
-            ScrollView {
+        ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     TextEditor(text: bodyBinding)
                         .focused($bodyFocused)
@@ -170,10 +166,12 @@ struct NoteEditorView: View {
                         .onTapGesture { dismissKeyboard() }
                 }
                 .padding(16)
-                .padding(.bottom, 76)
-            }
-            .scrollDismissesKeyboard(.interactively)
-
+        }
+        .background(Color(.systemGroupedBackground))
+        .scrollDismissesKeyboard(.interactively)
+        // 工具条走 safeAreaInset 占位（照橘读选择模式底条写法），
+        // 不再以 ZStack 浮层压在底栏玻璃上方，避免切 tab 时两层玻璃叠加闪动。
+        .safeAreaInset(edge: .bottom) {
             toolBar(note: note)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
@@ -183,9 +181,7 @@ struct NoteEditorView: View {
 
     /// note 不存在时的兜底（已被转走/删除，或私密已锁定）：不白屏，给返回路。
     private var missingNoteView: some View {
-        ZStack {
-            Color(.systemGroupedBackground).ignoresSafeArea()
-            VStack(spacing: 14) {
+        VStack(spacing: 14) {
                 Image(systemName: scope == .privateNote && !store.isPrivateUnlocked
                       ? "lock.fill" : "note.text")
                     .font(.system(size: 40, weight: .light))
@@ -207,8 +203,9 @@ struct NoteEditorView: View {
                 }
                 .glassCapsule(interactive: true)
             }
-            .padding(24)
-        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
     }
 
     private func performTransfer() {
