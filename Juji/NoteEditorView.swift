@@ -10,6 +10,14 @@ struct NoteEditorView: View {
 
     @FocusState private var bodyFocused: Bool
     @FocusState private var newTodoFocused: Bool
+    @FocusState private var focusedTodoID: UUID?
+
+    /// 收起键盘：正文、待办输入框焦点一并清掉。
+    private func dismissKeyboard() {
+        bodyFocused = false
+        newTodoFocused = false
+        focusedTodoID = nil
+    }
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var showTagSheet = false
     @State private var showPrivatePlaceholder = false
@@ -71,6 +79,7 @@ struct NoteEditorView: View {
     private func editor(note: Note) -> some View {
         ZStack(alignment: .bottom) {
             Color(.systemGroupedBackground).ignoresSafeArea()
+                .onTapGesture { dismissKeyboard() }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -106,10 +115,17 @@ struct NoteEditorView: View {
                     if !note.tagIDs.isEmpty {
                         tagsRow(note: note)
                     }
+
+                    // 内容下方空白区：点按收起键盘，不与图片/待办按钮冲突
+                    Color.clear
+                        .frame(maxWidth: .infinity, minHeight: 120)
+                        .contentShape(Rectangle())
+                        .onTapGesture { dismissKeyboard() }
                 }
                 .padding(16)
                 .padding(.bottom, 76)
             }
+            .scrollDismissesKeyboard(.interactively)
 
             toolBar(note: note)
                 .padding(.horizontal, 16)
@@ -218,6 +234,7 @@ struct NoteEditorView: View {
                     .buttonStyle(.plain)
 
                     TextField("待办事项", text: todoTextBinding(id: todo.id))
+                        .focused($focusedTodoID, equals: todo.id)
                         .strikethrough(todo.isDone)
                         .foregroundStyle(todo.isDone ? .secondary : .primary)
                         .submitLabel(.done)
@@ -346,6 +363,13 @@ struct NoteEditorView: View {
             } label: {
                 toolIcon("lock", label: "转私密")
             }
+
+            Button {
+                dismissKeyboard()
+            } label: {
+                toolIcon("chevron.down", label: "收起")
+            }
+            .accessibilityLabel("收起键盘")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
