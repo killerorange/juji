@@ -14,6 +14,7 @@ struct NotesView: View {
     @State private var path: [UUID] = []
     @State private var pendingTransferID: UUID?
     @State private var transferError: String?
+    @State private var shareFile: ShareFileItem?
 
     private var filteredNotes: [Note] {
         let base = store.sortedNotes.filter { !$0.isEmptyContent }
@@ -27,18 +28,16 @@ struct NotesView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ZStack(alignment: .bottomTrailing) {
-                Color(.systemGroupedBackground).ignoresSafeArea()
-
-                VStack(spacing: 0) {
+            VStack(spacing: 0) {
                     filterBar
                     if filteredNotes.isEmpty {
                         emptyState
                     } else {
                         noteList
                     }
-                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground))
             .overlay(alignment: .bottomTrailing) {
                 addButton
                     .padding(.trailing, 20)
@@ -48,6 +47,9 @@ struct NotesView: View {
             .tabTitleDisplayMode()
             .navigationDestination(for: UUID.self) { id in
                 NoteEditorView(noteID: id)
+            }
+            .sheet(item: $shareFile) { item in
+                ShareSheet(items: [item.url])
             }
             .onChange(of: path) { _, newPath in
                 // 真正返回列表才清空笔记；切 tab 时 path 非空，不动正在编辑的笔记
@@ -146,6 +148,13 @@ struct NotesView: View {
                             pendingTransferID = note.id
                         } label: {
                             Label("转私密", systemImage: "lock")
+                        }
+                        Button {
+                            if let url = store.exportSingleMarkdown(note: note) {
+                                shareFile = ShareFileItem(url: url)
+                            }
+                        } label: {
+                            Label("导出 Markdown", systemImage: "square.and.arrow.up")
                         }
                         Button(role: .destructive) {
                             store.delete(id: note.id)
