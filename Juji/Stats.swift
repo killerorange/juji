@@ -1,7 +1,9 @@
 import Foundation
 
 /// 每日统计流水（规格 §4）：只记普通笔记，私密不计；
-/// 删笔记不回扣历史；M3 之前的过去没有流水，不编造、不补记。
+/// 普通笔记按编辑日记；日记笔记的字数与新建按 diaryDate 分桶
+/// （见 DiaryStatEntry 的虚拟分桶，流水本身不改写）；
+/// 删笔记不回扣历史；M3 之前的普通笔记没有流水，不编造、不补记。
 struct DailyStat: Codable, Equatable {
     /// 自然日标识 yyyy-MM-dd（本地时区）
     var day: String
@@ -19,11 +21,66 @@ struct DailyStat: Codable, Equatable {
     }
 }
 
+/// 一篇日记笔记的统计记账（虚拟分桶，不改写流水）：
+/// 展示统计时先从流水里扣除这篇原本按编辑日记的归属
+/// （flowWordsByDay / flowCreatedDay），再把 diaryWords / diaryCreatedCount
+/// 加到 diaryDay 那天——防双计，改日记日期只需改 diaryDay 柱子就移动；
+/// 取消日记标记时删掉条目并把日记期间的增量落回流水，回到编辑日口径；
+/// 删笔记/转私密时条目保留冻结，历史不回扣。
+struct DiaryStatEntry: Codable, Equatable {
+    var noteID: UUID
+    /// 当前分桶日 yyyy-MM-dd（diaryDate 的自然日）
+    var diaryDay: String
+    /// 计入 diaryDay 的字数（标记时的字数 + 日记期间字数增量，删字不回扣）
+    var diaryWords: Int = 0
+    /// 计入 diaryDay 的新建篇数（0 或 1）
+    var diaryCreatedCount: Int = 0
+    /// 这篇在流水里原本的字数归属（按编辑日），展示时扣除防双计
+    var flowWordsByDay: [String: Int] = [:]
+    /// 这篇的「新建」原本记在流水的哪天（没记过为 nil），展示时扣除
+    var flowCreatedDay: String? = nil
+    /// 日记期间在各编辑日新增的字数；取消标记时落回流水对应日
+    var diaryGainWordsByDay: [String: Int] = [:]
+    /// 日记期间首次写出内容的那天；取消标记时新建落回流水该日
+    var diaryCreatedFlowDay: String? = nil
+}
+
+/// 一篇普通笔记在流水里的归属记账：以后标记为日记时，
+/// 靠它精确扣除流水里这篇的字数/新建，避免双计。
+struct NoteStatContribution: Codable, Equatable {
+    var noteID: UUID
+    var flowWordsByDay: [String: Int] = [:]
+    var flowCreatedDay: String? = nil
+}
+
 /// stats.json 整体结构。
 struct StatsFile: Codable {
     var days: [DailyStat] = []
     /// 已计入「新建」的笔记 ID，防止清空重写重复计数
     var countedCreationIDs: [UUID] = []
+    /// 日记分桶记账（0.4.4 起；旧 stats.json 没有此字段）
+    var diaryEntries: [DiaryStatEntry] = []
+    /// 普通笔记流水归属记账（0.4.4 起；旧 stats.json 没有此字段）
+    var noteContributions: [NoteStatContribution] = []
+
+    init(days: [DailyStat] = [], countedCreationIDs: [UUID] = [],
+         diaryEntries: [DiaryStatEntry] = [],
+         noteContributions: [NoteStatContribution] = []) {
+        self.days = days
+        self.countedCreationIDs = countedCreationIDs
+        self.diaryEntries = diaryEntries
+        self.noteContributions = noteContributions
+    }
+
+    /// 旧版 stats.json 缺新字段时按空数组解码，不丢已有流水。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        days = try c.decodeIfPresent([DailyStat].self, forKey: .days) ?? []
+        countedCreationIDs = try c.decodeIfPresent([UUID].self, forKey: .countedCreationIDs) ?? []
+        diaryEntries = try c.decodeIfPresent([DiaryStatEntry].self, forKey: .diaryEntries) ?? []
+        noteContributions = try c.decodeIfPresent([NoteStatContribution].self,
+                                                  forKey: .noteContributions) ?? []
+    }
 }
 
 enum StatsRange: String, CaseIterable {
@@ -150,5 +207,49 @@ enum StatsMath {
                   interval.contains(date) else { return sum }
             return sum + stat.wordDelta
         }
+    }
+
+    static func totalCreated(days: [DailyStat], interval: DateInterval,
+                             calendar: Calendar = .current) -> Int {
+        days.reduce(0) { sum, stat in
+            guard let date = date(fromDayKey: stat.day, calendar: calendar),
+                  interval.contains(date) else { return sum }
+            return sum + stat.createdCount
+        }
+    }
+
+    /// 有效统计日 = 流水 − 日记原流水归属 + 日记按 diaryDay 分桶。
+    /// 扣除后字数/新建钳制不为负（历史日记的归属是估算时防扣穿）；
+    /// 待办与编辑记录不参与分桶，原样保留。
+    static func effectiveDays(flowDays: [DailyStat],
+                              diaryEntries: [DiaryStatEntry]) -> [DailyStat] {
+        guard !diaryEntries.isEmpty else { return flowDays }
+        var byDay: [String: DailyStat] = [:]
+        for stat in flowDays { byDay[stat.day] = stat }
+        func stat(for day: String) -> DailyStat { byDay[day] ?? DailyStat(day: day) }
+        for entry in diaryEntries {
+            for (day, words) in entry.flowWordsByDay where words != 0 {
+                var s = stat(for: day)
+                s.wordDelta -= words
+                byDay[day] = s
+            }
+            if let createdDay = entry.flowCreatedDay {
+                var s = stat(for: createdDay)
+                s.createdCount -= 1
+                byDay[createdDay] = s
+            }
+            if entry.diaryWords != 0 || entry.diaryCreatedCount != 0 {
+                var s = stat(for: entry.diaryDay)
+                s.wordDelta += entry.diaryWords
+                s.createdCount += entry.diaryCreatedCount
+                byDay[entry.diaryDay] = s
+            }
+        }
+        return byDay.values.map { stat in
+            var s = stat
+            s.wordDelta = max(0, s.wordDelta)
+            s.createdCount = max(0, s.createdCount)
+            return s
+        }.sorted { $0.day < $1.day }
     }
 }
