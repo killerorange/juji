@@ -210,6 +210,7 @@ struct NotesView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("新建笔记")
+        .accessibilityIdentifier("newNoteButton")
     }
 }
 
