@@ -463,10 +463,10 @@ final class BackupPickerPresenter: NSObject, UIDocumentPickerDelegate {
     /// 呈现期间自留引用，回调后释放（delegate 是 weak，不留会丢回调）。
     private static var current: BackupPickerPresenter?
 
-    private var onPick: ((URL) -> Void)?
+    private var onPick: ((URL, String) -> Void)?
     private var onFail: ((String) -> Void)?
 
-    static func present(onPick: @escaping (URL) -> Void,
+    static func present(onPick: @escaping (URL, String) -> Void,
                         onFail: @escaping (String) -> Void) {
         let presenter = BackupPickerPresenter()
         presenter.onPick = onPick
@@ -525,7 +525,7 @@ final class BackupPickerPresenter: NSObject, UIDocumentPickerDelegate {
         do {
             try FileManager.default.copyItem(at: url, to: dest)
             controller.dismiss(animated: true)
-            finish { pick?(dest) }
+            finish { pick?(dest, url.lastPathComponent) }
         } catch {
             controller.dismiss(animated: true)
             finish {
@@ -537,6 +537,65 @@ final class BackupPickerPresenter: NSObject, UIDocumentPickerDelegate {
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         // 取消静默关闭，不弹任何提示；picker 由系统自行关闭
         finish {}
+    }
+}
+
+/// UIKit 原生弹窗（0.4.5）：恢复覆盖确认与结果/错误提示走这里，
+/// 不再用 SwiftUI .alert。实测 0.4.4 选 zip 点「打开」后软件无反应：
+/// SettingsView 同一视图链上挂了三个 .alert（编辑资料/覆盖确认/提示）
+/// 加一个 confirmationDialog，SwiftUI 多 alert 同挂一处时呈现互相吞
+/// 是已知坑，覆盖确认排在提示 alert 之前，最可能被吞（推测，
+/// 本机无工具链无法复现确诊）。UIKit UIAlertController 从最顶层
+/// VC 原生呈现，绕开 SwiftUI 呈现时序，选中/失败必有可见反馈。
+enum NativeAlert {
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap { $0.windows }.first { $0.isKeyWindow }
+            ?? scenes.first?.windows.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        return top
+    }
+
+    /// 呈现弹窗；顶层 VC 正忙（picker/alert 关闭动画中）时延迟重试，
+    /// 最多约 3 秒，避免 present 被系统吞掉又变无反应。
+    private static func present(_ alert: UIAlertController, retries: Int = 10) {
+        DispatchQueue.main.async {
+            guard let top = topViewController(),
+                  !top.isBeingDismissed, !top.isBeingPresented else {
+                if retries > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        present(alert, retries: retries - 1)
+                    }
+                }
+                return
+            }
+            top.present(alert, animated: true)
+        }
+    }
+
+    static func message(title: String = "提示", _ text: String) {
+        let alert = UIAlertController(title: title, message: text,
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "知道了", style: .cancel))
+        present(alert)
+    }
+
+    static func confirmRestore(fileName: String,
+                               onConfirm: @escaping () -> Void) {
+        let alert = UIAlertController(
+            title: "从备份恢复？",
+            message: "将用「\(fileName)」覆盖现在的普通笔记、图片和统计。"
+                + "校验不过不会动现有数据；备份不含私密时，现有私密会保留。",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "覆盖恢复", style: .destructive) { _ in
+            onConfirm()
+        })
+        present(alert)
     }
 }
 
