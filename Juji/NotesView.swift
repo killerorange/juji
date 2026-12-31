@@ -1,0 +1,285 @@
+import SwiftUI
+
+/// 笔记页筛选：全部 / 置顶 / 日记 / 某个标签。
+enum NoteFilter: Equatable {
+    case all
+    case pinned
+    case diary
+    case tag(UUID)
+}
+
+struct NotesView: View {
+    @EnvironmentObject private var store: NoteStore
+    @State private var filter: NoteFilter = .all
+    @State private var editingID: UUID?
+    @State private var showPrivatePlaceholder = false
+
+    private var filteredNotes: [Note] {
+        let base = store.sortedNotes.filter { !$0.isEmptyContent }
+        switch filter {
+        case .all: return base
+        case .pinned: return base.filter { $0.isPinned }
+        case .diary: return base.filter { $0.isDiary }
+        case .tag(let id): return base.filter { $0.tagIDs.contains(id) }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack(alignment: .bottomTrailing) {
+                Color(.systemGroupedBackground).ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    filterBar
+                    if filteredNotes.isEmpty {
+                        emptyState
+                    } else {
+                        noteList
+                    }
+                }
+
+                addButton
+                    .padding(.trailing, 20)
+                    .padding(.bottom, 16)
+            }
+            .navigationTitle("笔记")
+            .tabTitleDisplayMode()
+            .navigationDestination(item: $editingID) { id in
+                NoteEditorView(noteID: id)
+            }
+            .alert("私密笔记 M2 到来", isPresented: $showPrivatePlaceholder) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text("转私密会在 M2 随面容解锁一起做好，先记在普通笔记里。")
+            }
+        }
+    }
+
+    // MARK: - 标签胶囊
+
+    private var filterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                capsule(title: "全部", selected: filter == .all) { filter = .all }
+                capsule(title: "置顶", selected: filter == .pinned) { filter = .pinned }
+                capsule(title: "日记", selected: filter == .diary) { filter = .diary }
+                ForEach(store.tags) { tag in
+                    capsule(title: tag.name, selected: filter == .tag(tag.id)) {
+                        filter = .tag(tag.id)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private func capsule(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline)
+                .fontWeight(selected ? .semibold : .regular)
+                .foregroundStyle(selected ? Color.white : Color.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background {
+                    if selected {
+                        Capsule().fill(Color.blue)
+                    } else {
+                        Capsule().fill(Color(.secondarySystemGroupedBackground))
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 列表
+
+    private var noteList: some View {
+        List {
+            ForEach(filteredNotes) { note in
+                NoteCardView(note: note)
+                    .contentShape(Rectangle())
+                    .onTapGesture { editingID = note.id }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            store.delete(id: note.id)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                        .tint(.red)
+                    }
+                    .contextMenu {
+                        Button {
+                            store.togglePin(id: note.id)
+                        } label: {
+                            Label(note.isPinned ? "取消置顶" : "置顶",
+                                  systemImage: note.isPinned ? "pin.slash" : "pin")
+                        }
+                        Button {
+                            showPrivatePlaceholder = true
+                        } label: {
+                            Label("转私密", systemImage: "lock")
+                        }
+                        Button(role: .destructive) {
+                            store.delete(id: note.id)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: "note.text")
+                .font(.system(size: 44, weight: .light))
+                .foregroundStyle(.blue.opacity(0.55))
+            Text(emptyMessage)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 40)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var emptyMessage: String {
+        switch filter {
+        case .all: return "还没有笔记\n点右下角 + 随手记点什么"
+        case .pinned: return "没有置顶笔记\n长按卡片可以置顶"
+        case .diary: return "还没有日记\n编辑笔记时点日历图标标记"
+        case .tag: return "这个标签下还没有笔记"
+        }
+    }
+
+    private var addButton: some View {
+        Button {
+            let note = store.createNote()
+            editingID = note.id
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(.blue)
+                .frame(width: 56, height: 56)
+                .glassSurface(in: Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("新建笔记")
+    }
+}
+
+// MARK: - 卡片（笔记页与搜索页共用）
+
+struct NoteCardView: View {
+    @EnvironmentObject private var store: NoteStore
+    let note: Note
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    if note.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.blue)
+                    }
+                    Text(note.displayTitle)
+                        .font(.headline)
+                        .lineLimit(1)
+                }
+
+                if !note.previewText.isEmpty {
+                    Text(note.previewText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+
+                metaRow
+            }
+            Spacer(minLength: 0)
+            if let first = note.imageNames.first {
+                NoteThumbnail(noteID: note.id, name: first, size: 64)
+            }
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var metaRow: some View {
+        HStack(spacing: 8) {
+            if note.isDiary {
+                Label(diaryDateText, systemImage: "calendar")
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+            }
+            if !note.todos.isEmpty {
+                Label("\(note.doneTodoCount)/\(note.todos.count)",
+                      systemImage: "checklist")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(note.tagIDs, id: \.self) { tagID in
+                if let tag = store.tag(id: tagID) {
+                    Text(tag.name)
+                        .font(.caption2)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.blue.opacity(0.12), in: Capsule())
+                        .foregroundStyle(.blue)
+                }
+            }
+            Spacer(minLength: 0)
+            Text(note.updatedAt, format: .relative(presentation: .named))
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.top, 2)
+    }
+
+    private var diaryDateText: String {
+        let date = note.diaryDate ?? note.createdAt
+        return date.formatted(.dateTime.month().day())
+    }
+}
+
+/// 降采样缩略图，缓存命中直接显示，不阻塞滚动。
+struct NoteThumbnail: View {
+    @EnvironmentObject private var store: NoteStore
+    let noteID: UUID
+    let name: String
+    var size: CGFloat = 64
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Color(.tertiarySystemGroupedBackground)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .task(id: name) {
+            let url = store.imageURL(noteID: noteID, name: name)
+            let key = "\(noteID.uuidString)/\(name)"
+            let maxPixel = size * 3
+            image = await Task.detached(priority: .userInitiated) {
+                ThumbnailCache.shared.thumbnail(url: url, key: key, maxPixel: maxPixel)
+            }.value
+        }
+    }
+}
