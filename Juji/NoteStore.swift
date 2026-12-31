@@ -38,15 +38,32 @@ final class NoteStore: ObservableObject {
     private var saveTask: Task<Void, Never>?
     private var privateSaveTask: Task<Void, Never>?
 
-    var documentsURL: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    }
+    /// 数据目录。默认 App Documents；单元测试注入临时目录，不碰真实数据。
+    let documentsURL: URL
     var libraryURL: URL { documentsURL.appendingPathComponent("notes.json") }
     var imagesRootURL: URL { documentsURL.appendingPathComponent("images", isDirectory: true) }
     var privateURL: URL { documentsURL.appendingPathComponent("private.json.enc") }
 
-    init() {
+    init(documentsURL: URL? = nil) {
+        self.documentsURL = documentsURL
+            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         load()
+    }
+
+    /// 搜索普通笔记（标题/正文/待办/标签名）。私密笔记不在 notes 里，
+    /// 解锁与否都不进搜索结果（SearchView 与单元测试共用此入口）。
+    func searchNotes(query: String) -> [Note] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return [] }
+        return sortedNotes.filter { note in
+            if note.isEmptyContent { return false }
+            if note.displayTitle.lowercased().contains(q) { return true }
+            if note.body.lowercased().contains(q) { return true }
+            if note.todos.contains(where: { $0.text.lowercased().contains(q) }) { return true }
+            return note.tagIDs.contains { tagID in
+                tag(id: tagID)?.name.lowercased().contains(q) == true
+            }
+        }
     }
 
     // MARK: - 读写
