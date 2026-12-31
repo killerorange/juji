@@ -47,3 +47,15 @@ extension View {
         self.toolbarTitleDisplayMode(.inlineLarge)
     }
 }
+
+/// 与笔记页标签胶囊行等高的顶部占位（0.4.3，用户定位底栏闪动原因）：
+/// 笔记页大标题下有胶囊行（胶囊高约 34 + 上下 padding 10 = 54），
+/// 私密页没有这排，快速切 tab 时内容区上下窜、带动底栏观感闪动。
+/// 没有胶囊行的页面补一块等高空白，四页顶部结构对齐。
+struct TabTopBarPlaceholder: View {
+    var body: some View {
+        Color.clear
+            .frame(height: 54)
+            .accessibilityHidden(true)
+    }
+}
