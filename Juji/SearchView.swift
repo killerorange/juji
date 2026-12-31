@@ -23,7 +23,6 @@ struct SearchView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ZStack {
-                Color(.systemGroupedBackground).ignoresSafeArea()
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
                     placeholder(icon: "magnifyingglass",
                                 message: "搜标题、正文或标签")
@@ -45,6 +44,8 @@ struct SearchView: View {
                     .scrollContentBackground(.hidden)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("搜索")
             .tabTitleDisplayMode()
             .searchable(text: $query, prompt: "搜索笔记")
