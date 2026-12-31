@@ -9,6 +9,9 @@ struct PrivateView: View {
     @State private var pendingTransferOutID: UUID?
     @State private var transferError: String?
     @State private var copiedToast = false
+    @State private var shareFile: ShareFileItem?
+    @State private var pendingExportNote: Note?
+    @State private var showExportAllConfirm = false
 
     private var visibleNotes: [Note] {
         store.sortedPrivateNotes.filter { !$0.isEmptyContent }
@@ -17,7 +20,6 @@ struct PrivateView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ZStack {
-                Color(.systemGroupedBackground).ignoresSafeArea()
                 if !store.isPrivateUnlocked {
                     lockScreen
                 } else if !store.privateLoaded {
@@ -28,6 +30,8 @@ struct PrivateView: View {
                     noteList
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground))
             .overlay(alignment: .bottomTrailing) {
                 if store.isPrivateUnlocked && store.privateLoaded {
                     addButton
@@ -56,6 +60,15 @@ struct PrivateView: View {
                             store.lockPrivate()
                         } label: {
                             Label("锁定", systemImage: "lock.fill")
+                        }
+                    }
+                    if store.privateLoaded {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                showExportAllConfirm = true
+                            } label: {
+                                Label("导出全部私密", systemImage: "square.and.arrow.up")
+                            }
                         }
                     }
                 }
@@ -87,6 +100,33 @@ struct PrivateView: View {
                 Button("知道了", role: .cancel) { transferError = nil }
             } message: {
                 Text(transferError ?? "")
+            }
+            .alert("导出这篇私密笔记？", isPresented: Binding(
+                get: { pendingExportNote != nil },
+                set: { if !$0 { pendingExportNote = nil } })) {
+                Button("取消", role: .cancel) { pendingExportNote = nil }
+                Button("导出明文") {
+                    if let note = pendingExportNote,
+                       let url = store.exportSingleMarkdown(note: note) {
+                        shareFile = ShareFileItem(url: url)
+                    }
+                    pendingExportNote = nil
+                }
+            } message: {
+                Text("导出的 Markdown 是明文，不再加密。分享到哪里，哪里就能看到全文，请确认接收方可靠。")
+            }
+            .alert("导出全部私密笔记？", isPresented: $showExportAllConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("导出明文") {
+                    if let url = store.exportAllMarkdownZip(scope: .privateNote) {
+                        shareFile = ShareFileItem(url: url)
+                    }
+                }
+            } message: {
+                Text("导出的 zip 里是全部私密笔记明文（含图片），不再加密。请确认保管和分享对象可靠。")
+            }
+            .sheet(item: $shareFile) { item in
+                ShareSheet(items: [item.url])
             }
             .onDisappear {
                 // 切走私密栏即重新上锁（在编辑页里切栏时 path 非空，
@@ -225,6 +265,11 @@ struct PrivateView: View {
                             pendingTransferOutID = note.id
                         } label: {
                             Label("转回普通", systemImage: "lock.open")
+                        }
+                        Button {
+                            pendingExportNote = note
+                        } label: {
+                            Label("导出 Markdown", systemImage: "square.and.arrow.up")
                         }
                         Button(role: .destructive) {
                             store.deletePrivate(id: note.id)
