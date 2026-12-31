@@ -1,12 +1,15 @@
 import SwiftUI
 
 /// 橘记底栏：笔记 / 私密 / 设置 + 搜索圆圈（照橘读 ContentView 形态）。
-/// M0 空壳：各页为占位，探针在设置页。
+/// M1：笔记与搜索为真实功能，私密仍占位（M2 面容解锁），设置页保留 M0 探针。
 struct ContentView: View {
+    @EnvironmentObject private var store: NoteStore
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some View {
         TabView {
             Tab("笔记", systemImage: "note.text") {
-                NotesPlaceholderView()
+                NotesView()
             }
             Tab("私密", systemImage: "lock") {
                 PrivatePlaceholderView()
@@ -15,64 +18,39 @@ struct ContentView: View {
                 SettingsView()
             }
             Tab(role: .search) {
-                SearchPlaceholderView()
+                SearchView()
             }
         }
         .tint(.blue)
+        .onChange(of: scenePhase) { _, phase in
+            // 退后台立即落盘，防抖窗口里杀后台也不丢
+            if phase != .active {
+                store.flush()
+            }
+        }
     }
 }
 
-/// 占位页统一形态：大标题 + 居中空状态（白蓝基调，浅灰底）。
-struct PlaceholderPage: View {
-    let title: String
-    let systemImage: String
-    let message: String
-
+/// 私密占位页（M2 做 Face ID 解锁与加密存储，M1 不提前做）。
+struct PrivatePlaceholderView: View {
     var body: some View {
         NavigationStack {
             ZStack {
                 Color(.systemGroupedBackground)
                     .ignoresSafeArea()
                 VStack(spacing: 14) {
-                    Image(systemName: systemImage)
+                    Image(systemName: "lock")
                         .font(.system(size: 44, weight: .light))
                         .foregroundStyle(.blue.opacity(0.55))
-                    Text(message)
+                    Text("私密笔记在 M2 到来\n面容解锁、加密存储，账号类信息放这里")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 40)
                 }
             }
-            .navigationTitle(title)
+            .navigationTitle("私密")
             .tabTitleDisplayMode()
         }
-    }
-}
-
-struct NotesPlaceholderView: View {
-    var body: some View {
-        PlaceholderPage(
-            title: "笔记",
-            systemImage: "note.text",
-            message: "M0 空壳：笔记功能在 M1 到来\n打开就能记，卡片、标签、待办都在路上")
-    }
-}
-
-struct PrivatePlaceholderView: View {
-    var body: some View {
-        PlaceholderPage(
-            title: "私密",
-            systemImage: "lock",
-            message: "M0 空壳：私密笔记在 M2 到来\n先去设置页测一下面容探针能不能弹")
-    }
-}
-
-struct SearchPlaceholderView: View {
-    var body: some View {
-        PlaceholderPage(
-            title: "搜索",
-            systemImage: "magnifyingglass",
-            message: "M0 空壳：搜索在 M1 到来")
     }
 }
