@@ -1,15 +1,51 @@
 import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
 
-/// 设置页：资料卡占位 + 私密说明 + 容器探针（保留）。
+/// 设置页（M3）：资料卡（可编辑）+ 四项数据卡 + 统计入口 + 外观 +
+/// 导出 Markdown + 数据备份/恢复 + 私密说明 + 容器探针（保留）。
 struct SettingsView: View {
+    @EnvironmentObject private var store: NoteStore
+
+    @AppStorage("profile.name") private var profileName = "小橘"
+    @AppStorage("profile.signature") private var profileSignature = "随手记点什么"
+    @AppStorage("app.appearance") private var appearance = "system"
+
     @State private var faceIDResult = "尚未测试。点下面按钮，应弹出系统面容验证。"
     @State private var fileResult = "尚未测试。点下面按钮，往 Documents 写一个测试文件。"
     @State private var faceIDRunning = false
 
+    @State private var avatarImage: UIImage?
+    @State private var avatarPickerItem: PhotosPickerItem?
+    @State private var showProfileEdit = false
+    @State private var draftName = ""
+    @State private var draftSignature = ""
+
+    @State private var totalWordText = "计算中"
+    @State private var shareFile: ShareFileItem?
+    @State private var showBackupOptions = false
+    @State private var showRestorePicker = false
+    @State private var pendingRestoreURL: URL?
+    @State private var resultMessage: String?
+
     private var versionText: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-        return "橘记 \(version)（\(build)）· M2 私密"
+        return "橘记 \(version)（\(build)）· M3 统计导出备份"
+    }
+
+    private var wordFingerprint: String {
+        let latest = store.notes.map { $0.updatedAt.timeIntervalSince1970 }.max() ?? 0
+        return "\(store.visibleNoteCount)-\(latest)"
+    }
+
+    private var lastBackupText: String {
+        let t = UserDefaults.standard.double(forKey: "backup.lastAt")
+        guard t > 0 else { return "还没有备份过，建议现在备一份" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 HH:mm"
+        return "上次备份 \(f.string(from: Date(timeIntervalSince1970: t)))"
     }
 
     var body: some View {
@@ -17,6 +53,11 @@ struct SettingsView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     profileCard
+                    dataCards
+                    statsEntry
+                    appearanceCard
+                    exportCard
+                    backupCard
                     privateInfoCard
                     probeCard(
                         title: "面容探针",
@@ -50,17 +91,169 @@ struct SettingsView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("设置")
             .tabTitleDisplayMode()
+            .onAppear { loadAvatar() }
+            .task(id: wordFingerprint) {
+                let bodies = store.notes.filter { !$0.isEmptyContent }.map { $0.body }
+                let total = await Task.detached(priority: .userInitiated) {
+                    bodies.reduce(0) { $0 + $1.filter { !$0.isWhitespace }.count }
+                }.value
+                totalWordText = "\(total)"
+            }
+            .onChange(of: avatarPickerItem) { _, item in
+                guard let item else { return }
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let image = UIImage(data: data),
+                       let jpeg = image.jpegData(compressionQuality: 0.85) {
+                        let url = store.documentsURL.appendingPathComponent("avatar.jpg")
+                        try? jpeg.write(to: url, options: [.atomic])
+                        avatarImage = UIImage(data: jpeg)
+                    }
+                }
+            }
+            .sheet(item: $shareFile) { item in
+                ShareSheet(items: [item.url])
+            }
+            .alert("编辑资料", isPresented: $showProfileEdit) {
+                TextField("昵称", text: $draftName)
+                TextField("签名", text: $draftSignature)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    let name = draftName.trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty { profileName = name }
+                    profileSignature = draftSignature.trimmingCharacters(in: .whitespaces)
+                }
+            }
+            .confirmationDialog("数据备份", isPresented: $showBackupOptions,
+                                titleVisibility: .visible) {
+                Button("备份（含私密密文）") { makeBackup(includesPrivate: true) }
+                Button("备份（不含私密）") { makeBackup(includesPrivate: false) }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("含私密的备份只打包加密文件，密钥不进备份：备份丢了也打不开私密，但换机后私密可能解不开。")
+            }
+            .fileImporter(isPresented: $showRestorePicker,
+                          allowedContentTypes: [.zip]) { result in
+                switch result {
+                case .success(let url):
+                    pendingRestoreURL = url
+                case .failure(let error):
+                    resultMessage = "没选到备份文件：\(error.localizedDescription)"
+                }
+            }
+            .alert("从备份恢复？", isPresented: Binding(
+                get: { pendingRestoreURL != nil },
+                set: { if !$0 { pendingRestoreURL = nil } })) {
+                Button("取消", role: .cancel) { pendingRestoreURL = nil }
+                Button("覆盖恢复", role: .destructive) {
+                    if let url = pendingRestoreURL { performRestore(url) }
+                    pendingRestoreURL = nil
+                }
+            } message: {
+                Text("恢复会用备份覆盖现在的普通笔记、图片和统计。校验不过不会动现有数据；备份不含私密时，现有私密会保留。")
+            }
+            .alert("提示", isPresented: Binding(
+                get: { resultMessage != nil },
+                set: { if !$0 { resultMessage = nil } })) {
+                Button("知道了", role: .cancel) { resultMessage = nil }
+            } message: {
+                Text(resultMessage ?? "")
+            }
         }
     }
 
-    /// 私密说明：加密存储与丢失风险如实告知，备份 M3 到来。
-    private var privateInfoCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("私密笔记", systemImage: "lock.fill")
+    // MARK: - 资料卡 / 数据卡
+
+    private var profileCard: some View {
+        HStack(spacing: 14) {
+            PhotosPicker(selection: $avatarPickerItem, matching: .images) {
+                Group {
+                    if let avatarImage {
+                        Image(uiImage: avatarImage).resizable().scaledToFill()
+                    } else {
+                        ZStack {
+                            Circle().fill(Color.orange.opacity(0.16))
+                            Image(systemName: "person.fill")
+                                .font(.system(size: 26))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+                .frame(width: 56, height: 56)
+                .clipShape(Circle())
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(profileName).font(.headline)
+                Text(profileSignature.isEmpty ? "随手记点什么" : profileSignature)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                draftName = profileName
+                draftSignature = profileSignature
+                showProfileEdit = true
+            } label: {
+                Image(systemName: "pencil")
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityLabel("编辑资料")
+        }
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var dataCards: some View {
+        NavigationLink {
+            StatsView()
+        } label: {
+            HStack(spacing: 12) {
+                dataCard(title: "笔记数", value: "\(store.visibleNoteCount)")
+                dataCard(title: "总字数", value: totalWordText)
+                dataCard(title: "记录天数", value: "\(store.recordDayCount)")
+                dataCard(title: "待办完成", value: "\(store.doneTodoTotal)")
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func dataCard(title: String, value: String) -> some View {
+        VStack(spacing: 4) {
+            Text(value)
                 .font(.headline)
-            Text("私密笔记加密存储在本机，面容解锁才能查看，切后台自动锁定。删除 App 或容器数据会一并丢失私密笔记，备份功能会在 M3 到来，在此之前重要账号请另有备份。复制的内容会留在剪贴板，用完请留意。")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(title).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var statsEntry: some View {
+        NavigationLink {
+            StatsView()
+        } label: {
+            rowLabel(icon: "chart.bar.fill", title: "记录统计",
+                     subtitle: "日/周/月/年/全部 · 分享图")
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 外观 / 导出 / 备份
+
+    private var appearanceCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("外观", systemImage: "circle.lefthalf.filled").font(.headline)
+            Picker("外观", selection: $appearance) {
+                Text("浅灰").tag("light")
+                Text("深色").tag("dark")
+                Text("跟随系统").tag("system")
+            }
+            .pickerStyle(.segmented)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -68,27 +261,97 @@ struct SettingsView: View {
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    /// 资料卡占位（照橘家形态，M3 接真实数据与可编辑）。
-    private var profileCard: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(Color.orange.opacity(0.16))
-                Image(systemName: "person.fill")
-                    .font(.system(size: 26))
-                    .foregroundStyle(.orange)
+    private var exportCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("导出", systemImage: "square.and.arrow.up").font(.headline)
+            Text("全部普通笔记导出为 zip（每篇一个 Markdown + 图片文件夹），默认不含私密。单篇导出在笔记长按菜单里。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button {
+                if let url = store.exportAllMarkdownZip(scope: .normal) {
+                    shareFile = ShareFileItem(url: url)
+                } else {
+                    resultMessage = "导出失败，请重试。"
+                }
+            } label: {
+                Text("导出全部笔记（Markdown）")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.blue)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
             }
-            .frame(width: 56, height: 56)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("小橘")
-                    .font(.headline)
-                Text("随手记点什么")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
+            .glassCapsule(interactive: true)
         }
         .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var backupCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("数据备份", systemImage: "externaldrive.fill").font(.headline)
+            Text("\(lastBackupText)。删除 App 或容器数据会丢全部笔记，备份文件请存到文件 App 或发给自己保管。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button {
+                    showBackupOptions = true
+                } label: {
+                    Text("备份数据")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.blue)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                }
+                .glassCapsule(interactive: true)
+                Button {
+                    showRestorePicker = true
+                } label: {
+                    Text("从备份恢复")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                }
+                .glassCapsule(interactive: true)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func rowLabel(icon: String, title: String, subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).foregroundStyle(.blue)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline).foregroundStyle(.primary)
+                Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    // MARK: - 私密说明 / 探针
+
+    private var privateInfoCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("私密笔记", systemImage: "lock.fill")
+                .font(.headline)
+            Text("私密笔记加密存储在本机，面容解锁才能查看，切后台自动锁定。备份可选含私密密文（密钥不进备份，换机可能打不开）；导出 Markdown 默认不含私密。复制的内容会留在剪贴板，用完请留意。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
@@ -126,5 +389,29 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    // MARK: - 动作
+
+    private func loadAvatar() {
+        let url = store.documentsURL.appendingPathComponent("avatar.jpg")
+        avatarImage = UIImage(contentsOfFile: url.path)
+    }
+
+    private func makeBackup(includesPrivate: Bool) {
+        if let url = store.makeBackup(includesPrivate: includesPrivate) {
+            shareFile = ShareFileItem(url: url)
+        } else {
+            resultMessage = "备份失败，请重试。"
+        }
+    }
+
+    private func performRestore(_ url: URL) {
+        do {
+            resultMessage = try store.restoreBackup(from: url)
+            loadAvatar()
+        } catch {
+            resultMessage = "恢复失败：\(error.localizedDescription)"
+        }
     }
 }
