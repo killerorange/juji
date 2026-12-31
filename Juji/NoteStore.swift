@@ -464,6 +464,34 @@ final class NoteStore: ObservableObject {
         imagesRootURL.appendingPathComponent(noteID.uuidString, isDirectory: true)
     }
 
+    // MARK: - 存储占用 / 孤儿图片清理（M4）
+
+    nonisolated static func directorySize(_ url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard let en = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in en {
+            total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return total
+    }
+
+    /// 只删 images/ 下不属于任何笔记的目录。私密文件存在但未解锁解密时
+    /// 无法确认归属，直接拒绝清理，绝不误删私密图片。
+    func cleanupOrphanImages() -> String {
+        if FileManager.default.fileExists(atPath: privateURL.path) && !privateLoaded {
+            return "私密笔记尚未解锁，无法确认图片归属，已跳过清理。先到私密页解锁后再清理。"
+        }
+        let known = Set(notes.map { $0.id.uuidString } + privateNotes.map { $0.id.uuidString })
+        let fm = FileManager.default
+        let dirs = (try? fm.contentsOfDirectory(at: imagesRootURL, includingPropertiesForKeys: nil)) ?? []
+        var removed = 0
+        for dir in dirs where !known.contains(dir.lastPathComponent) {
+            if (try? fm.removeItem(at: dir)) != nil { removed += 1 }
+        }
+        return removed == 0 ? "没有孤儿图片，数据很干净。" : "已清理 \(removed) 个孤儿图片文件夹。"
+    }
+
     func imageURL(noteID: UUID, name: String) -> URL {
         imageDir(noteID: noteID).appendingPathComponent(name)
     }
