@@ -23,6 +23,9 @@ struct ContentView: View {
                 SearchView()
             }
         }
+        // 底栏闪动缓解（员工研判）：禁止底栏滚动缩起形变，
+        // 切 tab 时少一层形变动画。容器因素仍可能导致闪，见回报。
+        .tabBarMinimizeBehavior(.never)
         .overlay {
             if scenePhase != .active {
                 ZStack {
@@ -39,6 +42,13 @@ struct ContentView: View {
                 .allowsHitTesting(false)
                 .transaction { $0.animation = nil }
             }
+        }
+        .alert("收到文件", isPresented: Binding(
+            get: { store.incomingBackupNotice != nil },
+            set: { if !$0 { store.incomingBackupNotice = nil } })) {
+            Button("知道了", role: .cancel) { store.incomingBackupNotice = nil }
+        } message: {
+            Text(store.incomingBackupNotice ?? "")
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
