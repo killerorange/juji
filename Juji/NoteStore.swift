@@ -9,6 +9,8 @@ import LocalAuthentication
 final class NoteStore: ObservableObject {
     @Published var notes: [Note] = []
     @Published var tags: [Tag] = []
+    /// c 路恢复：onOpenURL 收到外部分享文件后的提示（ContentView 弹窗）。
+    @Published var incomingBackupNotice: String?
     /// 每日统计流水（M3，只记普通笔记）
     @Published private(set) var statsDays: [DailyStat] = []
     private var countedCreationIDs: Set<UUID> = []
@@ -160,7 +162,7 @@ final class NoteStore: ObservableObject {
         let old = notes[idx]
         if new.body != old.body || new.todos != old.todos
             || new.imageNames != old.imageNames || new.tagIDs != old.tagIDs
-            || new.isDiary != old.isDiary {
+            || new.isDiary != old.isDiary || new.diaryDate != old.diaryDate {
             new.updatedAt = Date()
         }
         notes[idx] = new
@@ -336,7 +338,7 @@ final class NoteStore: ObservableObject {
         let old = privateNotes[idx]
         if new.body != old.body || new.todos != old.todos
             || new.imageNames != old.imageNames || new.tagIDs != old.tagIDs
-            || new.isDiary != old.isDiary {
+            || new.isDiary != old.isDiary || new.diaryDate != old.diaryDate {
             new.updatedAt = Date()
         }
         privateNotes[idx] = new
@@ -430,6 +432,26 @@ final class NoteStore: ObservableObject {
 
     func update(_ note: Note, scope: NoteScope) {
         if scope == .privateNote { updatePrivate(note) } else { update(note) }
+    }
+
+    /// 日记改日期专用：原地改 diaryDate 并立即落盘（不走 0.5 秒防抖），
+    /// 改完返回列表卡片立即显示新日期，杀后台/重启也不丢。
+    func setDiaryDate(id: UUID, date: Date, scope: NoteScope) {
+        switch scope {
+        case .normal:
+            guard let idx = notes.firstIndex(where: { $0.id == id }) else { return }
+            notes[idx].diaryDate = date
+            notes[idx].isDiary = true
+            notes[idx].updatedAt = Date()
+            flush()
+        case .privateNote:
+            guard privateLoaded,
+                  let idx = privateNotes.firstIndex(where: { $0.id == id }) else { return }
+            privateNotes[idx].diaryDate = date
+            privateNotes[idx].isDiary = true
+            privateNotes[idx].updatedAt = Date()
+            flushPrivate()
+        }
     }
 
     func togglePin(id: UUID, scope: NoteScope) {
