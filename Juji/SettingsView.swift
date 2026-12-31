@@ -1,6 +1,5 @@
 import SwiftUI
 import PhotosUI
-import UniformTypeIdentifiers
 
 /// 设置页（M3）：资料卡（可编辑）+ 四项数据卡 + 统计入口 + 外观 +
 /// 导出 Markdown + 数据备份/恢复 + 私密说明 + 容器探针（保留）。
@@ -24,7 +23,10 @@ struct SettingsView: View {
     @State private var totalWordText = "计算中"
     @State private var shareFile: ShareFileItem?
     @State private var showBackupOptions = false
-    @State private var showRestorePicker = false
+    @State private var showRestoreOptions = false
+    @State private var showDocumentPicker = false
+    @State private var showScanList = false
+    @State private var scanCandidates: [BackupCandidate] = []
     @State private var pendingRestoreURL: URL?
     @State private var resultMessage: String?
 
@@ -89,6 +91,7 @@ struct SettingsView: View {
                 }
                 .padding(16)
             }
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .background(Color(.systemGroupedBackground))
             .navigationTitle("设置")
             .tabTitleDisplayMode()
@@ -133,14 +136,32 @@ struct SettingsView: View {
             } message: {
                 Text("含私密的备份只打包加密文件，密钥不进备份：备份丢了也打不开私密，但换机后私密可能解不开。")
             }
-            .fileImporter(isPresented: $showRestorePicker,
-                          allowedContentTypes: [.data]) { result in
-                switch result {
-                case .success(let url):
-                    pendingRestoreURL = url
-                case .failure(let error):
-                    resultMessage = "没选到备份文件：\(error.localizedDescription)"
+            .confirmationDialog("从备份恢复", isPresented: $showRestoreOptions,
+                                titleVisibility: .visible) {
+                Button("选择备份文件") { showDocumentPicker = true }
+                Button("扫描已放入的备份") {
+                    scanCandidates = store.scanBackupZips()
+                    showScanList = true
                 }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("容器内选文件可能全灰选不了；选不了就把备份 zip 通过文件 App 复制到 LiveContainer 的橘记 Documents 文件夹，再用「扫描已放入的备份」。")
+            }
+            .sheet(isPresented: $showDocumentPicker) {
+                BackupDocumentPicker(
+                    onPick: { url in
+                        showDocumentPicker = false
+                        pendingRestoreURL = url
+                    },
+                    onCancel: { showDocumentPicker = false },
+                    onFail: { message in
+                        showDocumentPicker = false
+                        resultMessage = message
+                    })
+                    .ignoresSafeArea()
+            }
+            .sheet(isPresented: $showScanList) {
+                scanListSheet
             }
             .alert("从备份恢复？", isPresented: Binding(
                 get: { pendingRestoreURL != nil },
@@ -307,7 +328,7 @@ struct SettingsView: View {
                 }
                 .glassCapsule(interactive: true)
                 Button {
-                    showRestorePicker = true
+                    showRestoreOptions = true
                 } label: {
                     Text("从备份恢复")
                         .font(.body.weight(.medium))
@@ -427,6 +448,65 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    // MARK: - 扫描已放入的备份（b 路）
+
+    private var scanListSheet: some View {
+        NavigationStack {
+            Group {
+                if scanCandidates.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "tray")
+                            .font(.system(size: 36, weight: .light))
+                            .foregroundStyle(.secondary)
+                        Text("还没找到备份文件")
+                            .font(.headline)
+                        Text("把备份 zip 通过文件 App 复制到 LiveContainer 的橘记 Documents 文件夹，或用分享菜单发给橘记，然后回到这里重新扫描。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(scanCandidates) { candidate in
+                        Button {
+                            showScanList = false
+                            pendingRestoreURL = candidate.url
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(candidate.name)
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                Text(candidateDetail(candidate))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("已放入的备份")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showScanList = false }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("重新扫描") { scanCandidates = store.scanBackupZips() }
+                }
+            }
+        }
+    }
+
+    private func candidateDetail(_ candidate: BackupCandidate) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: candidate.size, countStyle: .file)
+        guard let modified = candidate.modified else { return size }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return "\(size) · \(f.string(from: modified))"
     }
 
     // MARK: - 动作
