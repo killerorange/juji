@@ -9,6 +9,9 @@ import LocalAuthentication
 final class NoteStore: ObservableObject {
     @Published var notes: [Note] = []
     @Published var tags: [Tag] = []
+    /// 每日统计流水（M3，只记普通笔记）
+    @Published private(set) var statsDays: [DailyStat] = []
+    private var countedCreationIDs: Set<UUID> = []
 
     // MARK: 私密状态（M2）
     /// 私密笔记只在解锁且解密成功后驻留内存，锁定即清空；不跨启动保留。
@@ -24,12 +27,12 @@ final class NoteStore: ObservableObject {
     private var saveTask: Task<Void, Never>?
     private var privateSaveTask: Task<Void, Never>?
 
-    private var documentsURL: URL {
+    var documentsURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
-    private var libraryURL: URL { documentsURL.appendingPathComponent("notes.json") }
-    private var imagesRootURL: URL { documentsURL.appendingPathComponent("images", isDirectory: true) }
-    private var privateURL: URL { documentsURL.appendingPathComponent("private.json.enc") }
+    var libraryURL: URL { documentsURL.appendingPathComponent("notes.json") }
+    var imagesRootURL: URL { documentsURL.appendingPathComponent("images", isDirectory: true) }
+    var privateURL: URL { documentsURL.appendingPathComponent("private.json.enc") }
 
     init() {
         load()
@@ -37,7 +40,10 @@ final class NoteStore: ObservableObject {
 
     // MARK: - 读写
 
+    var statsURL: URL { documentsURL.appendingPathComponent("stats.json") }
+
     private func load() {
+        loadStats()
         guard let data = try? Data(contentsOf: libraryURL) else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -46,6 +52,62 @@ final class NoteStore: ObservableObject {
         notes = lib.notes.filter { !$0.isEmptyContent }
         tags = lib.tags
     }
+
+    private func loadStats() {
+        guard let data = try? Data(contentsOf: statsURL) else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let file = try? decoder.decode(StatsFile.self, from: data) else { return }
+        statsDays = file.days
+        countedCreationIDs = Set(file.countedCreationIDs)
+    }
+
+    func saveStatsNow() {
+        let file = StatsFile(days: statsDays.sorted { $0.day < $1.day },
+                             countedCreationIDs: Array(countedCreationIDs))
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(file) else { return }
+        try? data.write(to: statsURL, options: [.atomic])
+    }
+
+    /// 统计流水记录（只在普通笔记 update 时调用，私密不计）。
+    private func recordStats(old: Note, new: Note) {
+        let wordGain = max(0, new.wordCount - old.wordCount)
+        let todoDelta = new.doneTodoCount - old.doneTodoCount
+        let contentChanged = new.body != old.body || new.todos != old.todos
+            || new.imageNames != old.imageNames
+        let isCreation = old.isEmptyContent && !new.isEmptyContent
+            && !countedCreationIDs.contains(new.id)
+        guard wordGain > 0 || todoDelta != 0 || contentChanged || isCreation else { return }
+        let key = StatsMath.dayKey(for: Date())
+        let idx: Int
+        if let found = statsDays.firstIndex(where: { $0.day == key }) {
+            idx = found
+        } else {
+            statsDays.append(DailyStat(day: key))
+            idx = statsDays.count - 1
+        }
+        statsDays[idx].wordDelta += wordGain
+        statsDays[idx].todoDelta += todoDelta
+        if isCreation {
+            statsDays[idx].createdCount += 1
+            countedCreationIDs.insert(new.id)
+        }
+        if contentChanged && !statsDays[idx].editedNoteIDs.contains(new.id) {
+            statsDays[idx].editedNoteIDs.append(new.id)
+        }
+    }
+
+    /// 记录天数：有流水活动的不同自然日数（M3 起记，之前不编造）。
+    var recordDayCount: Int { statsDays.filter { $0.hasActivity }.count }
+    /// 待办完成数：普通笔记当前已勾选总数（与实际对得上）。
+    var doneTodoTotal: Int {
+        notes.filter { !$0.isEmptyContent }.reduce(0) { $0 + $1.doneTodoCount }
+    }
+    var visibleNoteCount: Int { notes.filter { !$0.isEmptyContent }.count }
+
 
     func scheduleSave() {
         saveTask?.cancel()
@@ -69,6 +131,7 @@ final class NoteStore: ObservableObject {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(lib) else { return }
         try? data.write(to: libraryURL, options: [.atomic])
+        saveStatsNow()
     }
 
     // MARK: - 笔记操作
@@ -101,6 +164,7 @@ final class NoteStore: ObservableObject {
             new.updatedAt = Date()
         }
         notes[idx] = new
+        recordStats(old: old, new: new)
         scheduleSave()
     }
 
@@ -457,5 +521,18 @@ final class ThumbnailCache {
         let image = UIImage(cgImage: cg)
         cache.setObject(image, forKey: key as NSString)
         return image
+    }
+}
+
+
+extension NoteStore {
+    /// 备份恢复后重新加载普通数据与统计，私密强制锁定。
+    func reloadAfterRestore() {
+        lockPrivate()
+        notes = []
+        tags = []
+        statsDays = []
+        countedCreationIDs = []
+        load()
     }
 }
