@@ -248,10 +248,11 @@
 			projectRoot = "";
 			targets = (
 				BB0000000000000000000051 /* Juji */,
+				CC0000000000000000000061 /* JujiTests */,
+				CC0000000000000000000062 /* JujiUITests */,
 			);
 		};
-/* End PBXProject section */				CC0000000000000000000061 /* JujiTests */,
-				CC0000000000000000000062 /* JujiUITests */,
+/* End PBXProject section */
 
 
 /* Begin PBXResourcesBuildPhase section */
