@@ -293,7 +293,7 @@ struct PrivateView: View {
                 .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(.blue)
                 .frame(width: 56, height: 56)
-                .glassSurface(in: Circle(), interactive: true)
+                .floatingMaterial(in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
