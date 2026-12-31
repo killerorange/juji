@@ -442,14 +442,15 @@ extension NoteStore {
     }
 }
 
-// MARK: - 恢复入口（0.4.2 三路并存，0.4.3 修 a 路呈现）
+// MARK: - 恢复入口（0.4.4：选择文件直达，扫描入口已去除）
 // 实测：容器内 SwiftUI fileImporter 单选无小圆圈、点文件选不中
-// （文件未置灰，用户已纠正）；改多选后能选，但点「打开」无反应。
-// 三路：a) UIDocumentPicker 原生模态选文件；b) 扫描已放入
-// Documents/Inbox 的 zip（推荐，排第一）；c) onOpenURL 接收外部分享
-// 文件进 Inbox。三路最终都走 restoreBackup 校验。
+// （文件未置灰，用户已纠正）；改多选后能选，0.4.3 原生模态呈现后
+// 点「打开」恢复已通，用户要求去掉扫描入口与恢复选项弹窗。
+// 现两路：a) UIDocumentPicker 原生模态选文件（设置页直达）；
+// c) onOpenURL 接收外部分享文件进 Inbox，再到设置页选择该文件恢复。
+// 两路最终都走 restoreBackup 校验。
 
-/// a 路：UIDocumentPickerViewController 原生模态呈现。
+/// UIDocumentPickerViewController 原生模态呈现。
 /// 0.4.2 实测：能选 zip（多选小圆圈有了），但点「打开」无反应。
 /// 推测根因：此前把 picker 塞进 SwiftUI .sheet 里当子控制器，
 /// UIDocumentPicker 必须由系统模态呈现，嵌入 sheet 时「打开」动作
@@ -471,21 +472,18 @@ final class BackupPickerPresenter: NSObject, UIDocumentPickerDelegate {
         presenter.onPick = onPick
         presenter.onFail = onFail
         current = presenter
-        // 调用方在 confirmationDialog 按钮里：等弹窗关闭动画结束再呈现，
-        // 否则 picker 挂在正在消失的弹窗上，呈现会被吞（点了没反应）。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            guard let top = topViewController() else {
-                presenter.finish { onFail("打不开文件选择器（找不到可呈现的窗口）。请改用「扫描已放入的备份（推荐）」。") }
-                return
-            }
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item],
-                                                        asCopy: false)
-            picker.delegate = presenter
-            // 多选模式：文件上出现小圆圈点选（与微信选文件一致），
-            // 用户实测单选模式在容器内无圆圈、点不中；回调只取第一个文件恢复。
-            picker.allowsMultipleSelection = true
-            top.present(picker, animated: true)
+        // 0.4.4 起由设置页按钮直达（无前置弹窗），立即原生模态呈现。
+        guard let top = topViewController() else {
+            presenter.finish { onFail("打不开文件选择器（找不到可呈现的窗口），请重试。") }
+            return
         }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item],
+                                                    asCopy: false)
+        picker.delegate = presenter
+        // 多选模式：文件上出现小圆圈点选（与微信选文件一致），
+        // 用户实测单选模式在容器内无圆圈、点不中；回调只取第一个文件恢复。
+        picker.allowsMultipleSelection = true
+        top.present(picker, animated: true)
     }
 
     private static func topViewController() -> UIViewController? {
@@ -517,7 +515,7 @@ final class BackupPickerPresenter: NSObject, UIDocumentPickerDelegate {
         let fail = onFail
         guard let url = urls.first else {
             controller.dismiss(animated: true)
-            finish { fail?("没选到备份文件，请重试，或改用「扫描已放入的备份（推荐）」。") }
+            finish { fail?("没选到备份文件，请重试。") }
             return
         }
         let accessing = url.startAccessingSecurityScopedResource()
@@ -531,7 +529,7 @@ final class BackupPickerPresenter: NSObject, UIDocumentPickerDelegate {
         } catch {
             controller.dismiss(animated: true)
             finish {
-                fail?("读取所选文件失败：\(error.localizedDescription)。可以改用「扫描已放入的备份（推荐）」。")
+                fail?("读取所选文件失败：\(error.localizedDescription)，请重试。")
             }
         }
     }
@@ -542,43 +540,11 @@ final class BackupPickerPresenter: NSObject, UIDocumentPickerDelegate {
     }
 }
 
-/// b 路扫描到的候选备份文件。
-struct BackupCandidate: Identifiable {
-    let url: URL
-    let size: Int64
-    let modified: Date?
-    var id: String { url.path }
-    var name: String { url.lastPathComponent }
-}
-
 extension NoteStore {
     var inboxURL: URL { documentsURL.appendingPathComponent("Inbox", isDirectory: true) }
 
-    /// b 路：扫描 Documents 与 Documents/Inbox 顶层的 .zip 文件，
-    /// 按修改时间倒序。只列文件不校验内容，校验在恢复时做。
-    func scanBackupZips() -> [BackupCandidate] {
-        let fm = FileManager.default
-        var result: [BackupCandidate] = []
-        for dir in [documentsURL, inboxURL] {
-            guard let files = try? fm.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey])
-            else { continue }
-            for file in files where file.pathExtension.lowercased() == "zip" {
-                let values = try? file.resourceValues(
-                    forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey])
-                guard values?.isRegularFile == true else { continue }
-                result.append(BackupCandidate(
-                    url: file,
-                    size: Int64(values?.fileSize ?? 0),
-                    modified: values?.contentModificationDate))
-            }
-        }
-        return result.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
-    }
-
-    /// c 路：onOpenURL 收到的外部分享文件，拷贝进 Documents/Inbox，
-    /// 之后在设置页「扫描已放入的备份」里点选恢复。
+    /// onOpenURL 收到的外部分享文件，拷贝进 Documents/Inbox，
+    /// 之后到设置页点「从备份恢复」选择该文件恢复。
     /// 返回给用户看的提示文案。容器内分享目标可能是 LiveContainer 本身，
     /// 此路不保证通，文案不承诺。
     @discardableResult
@@ -595,7 +561,7 @@ extension NoteStore {
                     "\(url.deletingPathExtension().lastPathComponent)-\(stamp).\(url.pathExtension)")
             }
             try fm.copyItem(at: url, to: dest)
-            let message = "已收到文件「\(dest.lastPathComponent)」，到设置页点「从备份恢复」→「扫描已放入的备份」即可恢复。"
+            let message = "已收到文件「\(dest.lastPathComponent)」，到设置页点「从备份恢复」选择该文件即可恢复。"
             incomingBackupNotice = message
             return message
         } catch {
