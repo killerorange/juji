@@ -442,59 +442,103 @@ extension NoteStore {
     }
 }
 
-// MARK: - 恢复入口（0.4.2 三路并存）
-// 实测：LiveContainer 容器内 SwiftUI fileImporter 所有文件全灰选不了
-// （[.zip] 与 [.data] 均然），员工判断为容器 document picker 授权签发失败。
-// 三路：a) UIDocumentPicker 桥接选文件；b) 扫描已放入 Documents/Inbox 的 zip；
-// c) onOpenURL 接收外部分享文件进 Inbox。三路最终都走 restoreBackup 校验。
+// MARK: - 恢复入口（0.4.2 三路并存，0.4.3 修 a 路呈现）
+// 实测：容器内 SwiftUI fileImporter 单选无小圆圈、点文件选不中
+// （文件未置灰，用户已纠正）；改多选后能选，但点「打开」无反应。
+// 三路：a) UIDocumentPicker 原生模态选文件；b) 扫描已放入
+// Documents/Inbox 的 zip（推荐，排第一）；c) onOpenURL 接收外部分享
+// 文件进 Inbox。三路最终都走 restoreBackup 校验。
 
-/// a 路：UIDocumentPickerViewController 桥接。
-/// forOpeningContentTypes [.item]、asCopy:false；选中后在安全作用域内
-/// 拷贝到临时文件再回调，恢复校验读临时文件，不依赖原文件授权存活。
-struct BackupDocumentPicker: UIViewControllerRepresentable {
-    var onPick: (URL) -> Void
-    var onCancel: () -> Void
-    var onFail: (String) -> Void
+/// a 路：UIDocumentPickerViewController 原生模态呈现。
+/// 0.4.2 实测：能选 zip（多选小圆圈有了），但点「打开」无反应。
+/// 推测根因：此前把 picker 塞进 SwiftUI .sheet 里当子控制器，
+/// UIDocumentPicker 必须由系统模态呈现，嵌入 sheet 时「打开」动作
+/// 与 delegate 回调可能不触发；且选中回调里同时关 sheet + 弹确认
+/// alert，alert 会在 sheet 关闭动画中被吞。改法：
+/// 1) 从最顶层 VC 直接 present picker（原生模态）；
+/// 2) 回调先等 picker 关闭完成，再延迟回调上层弹确认/错误，
+///    保证选中后必有可见反馈。
+final class BackupPickerPresenter: NSObject, UIDocumentPickerDelegate {
+    /// 呈现期间自留引用，回调后释放（delegate 是 weak，不留会丢回调）。
+    private static var current: BackupPickerPresenter?
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    private var onPick: ((URL) -> Void)?
+    private var onFail: ((String) -> Void)?
 
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item],
-                                                    asCopy: false)
-        picker.delegate = context.coordinator
-        // 多选模式：文件上出现小圆圈点选（与微信选文件一致），
-        // 用户实测单选模式在容器内无圆圈、点不中；回调只取第一个文件恢复。
-        picker.allowsMultipleSelection = true
-        return picker
-    }
-
-    func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let parent: BackupDocumentPicker
-        init(_ parent: BackupDocumentPicker) { self.parent = parent }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController,
-                            didPickDocumentsAt urls: [URL]) {
-            guard let url = urls.first else {
-                parent.onFail("没选到备份文件，请重试。")
+    static func present(onPick: @escaping (URL) -> Void,
+                        onFail: @escaping (String) -> Void) {
+        let presenter = BackupPickerPresenter()
+        presenter.onPick = onPick
+        presenter.onFail = onFail
+        current = presenter
+        // 调用方在 confirmationDialog 按钮里：等弹窗关闭动画结束再呈现，
+        // 否则 picker 挂在正在消失的弹窗上，呈现会被吞（点了没反应）。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            guard let top = topViewController() else {
+                presenter.finish { onFail("打不开文件选择器（找不到可呈现的窗口）。请改用「扫描已放入的备份（推荐）」。") }
                 return
             }
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            let dest = FileManager.default.temporaryDirectory
-                .appendingPathComponent("juji-restore-pick-\(UUID().uuidString).zip")
-            do {
-                try FileManager.default.copyItem(at: url, to: dest)
-                parent.onPick(dest)
-            } catch {
-                parent.onFail("读取所选文件失败：\(error.localizedDescription)。可以改用「扫描已放入的备份」。")
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item],
+                                                        asCopy: false)
+            picker.delegate = presenter
+            // 多选模式：文件上出现小圆圈点选（与微信选文件一致），
+            // 用户实测单选模式在容器内无圆圈、点不中；回调只取第一个文件恢复。
+            picker.allowsMultipleSelection = true
+            top.present(picker, animated: true)
+        }
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap { $0.windows }.first { $0.isKeyWindow }
+            ?? scenes.first?.windows.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        return top
+    }
+
+    /// 关闭 picker 后再回调上层：等关闭动画结束 + 少量延迟，
+    /// 避免上层 alert 在关闭时序中被 SwiftUI 吞掉（无反应假象）。
+    private func finish(_ action: @escaping () -> Void) {
+        onPick = nil
+        onFail = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            action()
+            Self.current = nil
+        }
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController,
+                        didPickDocumentsAt urls: [URL]) {
+        let pick = onPick
+        let fail = onFail
+        guard let url = urls.first else {
+            controller.dismiss(animated: true)
+            finish { fail?("没选到备份文件，请重试，或改用「扫描已放入的备份（推荐）」。") }
+            return
+        }
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("juji-restore-pick-\(UUID().uuidString).zip")
+        do {
+            try FileManager.default.copyItem(at: url, to: dest)
+            controller.dismiss(animated: true)
+            finish { pick?(dest) }
+        } catch {
+            controller.dismiss(animated: true)
+            finish {
+                fail?("读取所选文件失败：\(error.localizedDescription)。可以改用「扫描已放入的备份（推荐）」。")
             }
         }
+    }
 
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            parent.onCancel()
-        }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        // 取消静默关闭，不弹任何提示；picker 由系统自行关闭
+        finish {}
     }
 }
 
