@@ -2,7 +2,9 @@ import SwiftUI
 import UIKit
 
 /// 记录统计（M3，照橘读 StatsView 形态）：日/周/月/年/全部、翻上一期、
-/// 柱状图点选气泡、分享图。口径：活跃字数流水，只记普通笔记，私密不计。
+/// 柱状图点选气泡、分享图。口径：只记普通笔记，私密不计；
+/// 普通笔记按编辑日流水，日记的字数与新建按 diaryDate 分桶
+/// （effectiveStatsDays 已扣除日记原流水归属，防双计）。
 struct StatsView: View {
     @EnvironmentObject private var store: NoteStore
     @State private var range: StatsRange = .week
@@ -14,18 +16,16 @@ struct StatsView: View {
     private var interval: DateInterval {
         StatsMath.interval(range: range, offset: offset)
     }
+    /// 有效统计日：柱子/本期字数/本期新建/分享图统一走这一份
+    private var effectiveDays: [DailyStat] { store.effectiveStatsDays }
     private var bars: [StatBar] {
-        StatsMath.bars(range: range, interval: interval, days: store.statsDays)
+        StatsMath.bars(range: range, interval: interval, days: effectiveDays)
     }
     private var periodWords: Int {
-        StatsMath.totalWords(days: store.statsDays, interval: interval)
+        StatsMath.totalWords(days: effectiveDays, interval: interval)
     }
     private var periodCreated: Int {
-        store.statsDays.reduce(0) { sum, stat in
-            guard let date = StatsMath.date(fromDayKey: stat.day),
-                  interval.contains(date) else { return sum }
-            return sum + stat.createdCount
-        }
+        StatsMath.totalCreated(days: effectiveDays, interval: interval)
     }
     private var periodTodo: Int {
         store.statsDays.reduce(0) { sum, stat in
@@ -90,7 +90,7 @@ struct StatsView: View {
                         .padding(.vertical, 24)
                 }
 
-                Text("统计只记普通笔记，私密不计；从 M3 起记录，之前的笔记不补记。删笔记不回扣历史。")
+                Text("统计只记普通笔记，私密不计；日记按日记日期计字数与新建，补记以前的日记柱子落在那天，普通笔记按编辑日记。删笔记不回扣历史。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
