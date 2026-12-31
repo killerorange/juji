@@ -65,6 +65,12 @@ jobs:
           ")
           echo "Simulator UDID: $UDID"
           test -n "$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b || true
+          xcrun simctl io "$UDID" recordVideo --codec=h264 --force ui-test-recording.mp4 &
+          echo $! > record.pid
+          sleep 2
+          set +e
           xcodebuild test \
             -project Juji.xcodeproj \
             -scheme Juji \
@@ -72,6 +78,12 @@ jobs:
             -derivedDataPath build-test \
             -resultBundlePath TestResults.xcresult \
             2>&1 | tee test.log
+          TEST_STATUS=${PIPESTATUS[0]}
+          set -e
+          kill -INT "$(cat record.pid)" || true
+          wait "$(cat record.pid)" || true
+          ls -lh ui-test-recording.mp4 || echo "录屏文件未生成"
+          exit $TEST_STATUS
 
       - name: Export test screenshots
         if: always()
@@ -91,6 +103,7 @@ jobs:
             TestResults.xcresult
             screenshots
             test.log
+            ui-test-recording.mp4
           retention-days: 14
           if-no-files-found: ignore
 
