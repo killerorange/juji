@@ -139,6 +139,7 @@ struct NoteEditorView: View {
                     }
 
                     TextEditor(text: bodyBinding)
+                        .accessibilityIdentifier("noteBodyEditor")
                         .focused($bodyFocused)
                         .font(.body)
                         .frame(minHeight: 220)
