@@ -78,3 +78,9 @@ struct NoteLibrary: Codable {
     var notes: [Note] = []
     var tags: [Tag] = []
 }
+
+/// 笔记所在区域：普通（notes.json 明文）/ 私密（private.json.enc 加密）。
+enum NoteScope: Equatable {
+    case normal
+    case privateNote
+}
