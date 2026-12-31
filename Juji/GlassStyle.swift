@@ -31,6 +31,17 @@ extension View {
             .shadow(color: Color.black.opacity(0.10), radius: 8, y: 3)
     }
 
+    /// 右下「+」钮实色不透明背景（底栏闪动缓解）：
+    /// 不再用毛玻璃/液态玻璃，紧贴底栏时不参与玻璃重采样。
+    func solidFloating<S: Shape>(in shape: S) -> some View {
+        self
+            .background(Color(.secondarySystemGroupedBackground), in: shape)
+            .overlay {
+                shape.stroke(Color.primary.opacity(0.14), lineWidth: 0.75)
+            }
+            .shadow(color: Color.black.opacity(0.10), radius: 8, y: 3)
+    }
+
     /// Tab 页大标题（照橘听/橘读）：iOS 26 inlineLarge 紧贴状态栏下方。
     func tabTitleDisplayMode() -> some View {
         self.toolbarTitleDisplayMode(.inlineLarge)
