@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import ImageIO
+import LocalAuthentication
 
 /// 本地数据层：Documents/notes.json + Documents/images/<noteID>/。
 /// 自动保存防抖 0.5 秒；退后台由 ContentView 调 flush() 立即落盘，杀后台不丢。
@@ -9,13 +10,26 @@ final class NoteStore: ObservableObject {
     @Published var notes: [Note] = []
     @Published var tags: [Tag] = []
 
+    // MARK: 私密状态（M2）
+    /// 私密笔记只在解锁且解密成功后驻留内存，锁定即清空；不跨启动保留。
+    @Published private(set) var privateNotes: [Note] = []
+    @Published private(set) var isPrivateUnlocked = false
+    /// 解密/密钥类错误：界面报错用，此时禁止保存私密文件，绝不覆盖原文件。
+    @Published private(set) var privateLoadError: String?
+    @Published private(set) var privateSaveError: String?
+    @Published private(set) var privateUnlockError: String?
+    /// 本次解锁是否已成功解密（false 时私密列表/新建/转入全部禁用）。
+    private(set) var privateLoaded = false
+
     private var saveTask: Task<Void, Never>?
+    private var privateSaveTask: Task<Void, Never>?
 
     private var documentsURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
     private var libraryURL: URL { documentsURL.appendingPathComponent("notes.json") }
     private var imagesRootURL: URL { documentsURL.appendingPathComponent("images", isDirectory: true) }
+    private var privateURL: URL { documentsURL.appendingPathComponent("private.json.enc") }
 
     init() {
         load()
@@ -45,6 +59,7 @@ final class NoteStore: ObservableObject {
     func flush() {
         saveTask?.cancel()
         saveNow()
+        flushPrivate()
     }
 
     private func saveNow() {
@@ -135,7 +150,248 @@ final class NoteStore: ObservableObject {
         for i in notes.indices {
             notes[i].tagIDs.removeAll { $0 == id }
         }
+        // 私密未解锁时磁盘上的引用先留着，解锁后卡片不显示已删标签即可，不为删标签去解密
+        if privateLoaded {
+            for i in privateNotes.indices {
+                privateNotes[i].tagIDs.removeAll { $0 == id }
+            }
+            schedulePrivateSave()
+        }
         scheduleSave()
+    }
+
+    // MARK: - 私密笔记（M2）
+
+    var sortedPrivateNotes: [Note] {
+        privateNotes.sorted {
+            if $0.isPinned != $1.isPinned { return $0.isPinned }
+            return $0.updatedAt > $1.updatedAt
+        }
+    }
+
+    func privateNote(id: UUID) -> Note? { privateNotes.first { $0.id == id } }
+
+    /// 面容解锁（纯生物识别，照 M0 探针已验证写法）；成功后解密加载。
+    /// 解密失败不算解锁失败：进入私密页显示错误，原文件不覆盖。
+    func requestUnlockPrivate() {
+        guard !isPrivateUnlocked else { return }
+        privateUnlockError = nil
+        let context = LAContext()
+        context.localizedFallbackTitle = "" // 纯生物识别，不给密码回退
+        var authError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                                        error: &authError) else {
+            privateUnlockError = "这台设备暂时用不了面容识别：\(authError?.localizedDescription ?? "未知原因")"
+            return
+        }
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                               localizedReason: "验证身份以打开私密笔记") { [weak self] success, error in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if success {
+                    self.isPrivateUnlocked = true
+                    self.attemptLoadPrivate()
+                } else {
+                    let nsError = error as NSError?
+                    if nsError?.code == LAError.userCancel.rawValue {
+                        self.privateUnlockError = "已取消验证，点按钮可重试。"
+                    } else {
+                        self.privateUnlockError = "面容验证未通过：\(nsError?.localizedDescription ?? "未知原因")，可重试。"
+                    }
+                }
+            }
+        }
+    }
+
+    /// 解锁后（或错误页点重试）解密加载私密文件。
+    func attemptLoadPrivate() {
+        guard isPrivateUnlocked else { return }
+        do {
+            privateNotes = try PrivateVault.loadNotes(from: privateURL)
+                .filter { !$0.isEmptyContent }
+            privateLoaded = true
+            privateLoadError = nil
+        } catch {
+            privateNotes = []
+            privateLoaded = false
+            privateLoadError = error.localizedDescription
+        }
+    }
+
+    /// 锁定：先落盘，再清内存。切后台、切走私密栏、手动锁定都走这里。
+    func lockPrivate() {
+        flushPrivate()
+        privateNotes = []
+        isPrivateUnlocked = false
+        privateLoaded = false
+        privateLoadError = nil
+        privateUnlockError = nil
+    }
+
+    func flushPrivate() {
+        privateSaveTask?.cancel()
+        savePrivateNow()
+    }
+
+    private func schedulePrivateSave() {
+        privateSaveTask?.cancel()
+        privateSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.savePrivateNow()
+        }
+    }
+
+    /// 只有本次已成功解密才允许写私密文件，防止错误状态下覆盖原文件。
+    @discardableResult
+    private func savePrivateNow() -> Bool {
+        guard privateLoaded else { return false }
+        do {
+            try PrivateVault.saveNotes(privateNotes.filter { !$0.isEmptyContent },
+                                       to: privateURL)
+            privateSaveError = nil
+            return true
+        } catch {
+            privateSaveError = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func createPrivateNote() -> Note? {
+        guard privateLoaded else { return nil }
+        let note = Note()
+        privateNotes.insert(note, at: 0)
+        return note
+    }
+
+    func updatePrivate(_ note: Note) {
+        guard privateLoaded,
+              let idx = privateNotes.firstIndex(where: { $0.id == note.id }) else { return }
+        var new = note
+        let old = privateNotes[idx]
+        if new.body != old.body || new.todos != old.todos
+            || new.imageNames != old.imageNames || new.tagIDs != old.tagIDs
+            || new.isDiary != old.isDiary {
+            new.updatedAt = Date()
+        }
+        privateNotes[idx] = new
+        schedulePrivateSave()
+    }
+
+    func togglePrivatePin(id: UUID) {
+        guard privateLoaded,
+              let idx = privateNotes.firstIndex(where: { $0.id == id }) else { return }
+        privateNotes[idx].isPinned.toggle()
+        schedulePrivateSave()
+    }
+
+    func deletePrivate(id: UUID) {
+        guard privateLoaded else { return }
+        privateNotes.removeAll { $0.id == id }
+        try? FileManager.default.removeItem(at: imageDir(noteID: id))
+        schedulePrivateSave()
+    }
+
+    func cleanupPrivateIfEmpty(id: UUID) {
+        guard let note = privateNote(id: id), note.isEmptyContent else { return }
+        deletePrivate(id: id)
+    }
+
+    // MARK: 转入 / 转出
+    // 顺序原则：目标文件先写成功，再从来源移除；中途崩溃最坏是两边各一份，不丢数据。
+    // 图片目录按 noteID 存放、与普通/私密无关，转入转出不搬文件，引用保持一致。
+
+    /// 普通 → 私密。私密未解锁时直接解密磁盘文件追加后重新加密，不驻留内存。
+    /// 返回 nil 表示成功，否则为可直接显示的错误文案。
+    func transferToPrivate(id: UUID) -> String? {
+        guard let note = note(id: id), !note.isEmptyContent else {
+            return "这篇笔记是空的，不用转私密。"
+        }
+        if privateLoaded {
+            guard !privateNotes.contains(where: { $0.id == id }) else {
+                return "这篇已经在私密里了。"
+            }
+            privateNotes.insert(note, at: 0)
+            guard savePrivateNow() else {
+                privateNotes.removeAll { $0.id == id }
+                return privateSaveError ?? "转入私密失败，笔记仍在普通列表。"
+            }
+        } else if isPrivateUnlocked {
+            // 已解锁但解密失败：绝不覆盖原私密文件
+            return privateLoadError ?? "私密文件暂时打不开，不能转入，原文件未被覆盖。"
+        } else {
+            do {
+                var diskNotes = try PrivateVault.loadNotes(from: privateURL)
+                guard !diskNotes.contains(where: { $0.id == id }) else {
+                    return "这篇已经在私密里了。"
+                }
+                diskNotes.insert(note, at: 0)
+                try PrivateVault.saveNotes(diskNotes, to: privateURL)
+            } catch {
+                return error.localizedDescription
+            }
+        }
+        notes.removeAll { $0.id == id }
+        flush()
+        return nil
+    }
+
+    /// 私密 → 普通（只能在已解锁状态操作）。
+    func transferToNormal(id: UUID) -> String? {
+        guard privateLoaded, let note = privateNote(id: id) else {
+            return "私密笔记未解锁，不能转出。"
+        }
+        guard !notes.contains(where: { $0.id == id }) else {
+            return "普通列表里已经有这篇了。"
+        }
+        notes.insert(note, at: 0)
+        flush()
+        privateNotes.removeAll { $0.id == id }
+        guard savePrivateNow() else {
+            // 私密文件没写成：回滚两边，保持原样
+            notes.removeAll { $0.id == id }
+            flush()
+            privateNotes.insert(note, at: 0)
+            return privateSaveError ?? "转出失败，笔记仍在私密里。"
+        }
+        return nil
+    }
+
+    // MARK: 按范围分发（编辑页共用）
+
+    func note(id: UUID, scope: NoteScope) -> Note? {
+        scope == .privateNote ? privateNote(id: id) : note(id: id)
+    }
+
+    func update(_ note: Note, scope: NoteScope) {
+        if scope == .privateNote { updatePrivate(note) } else { update(note) }
+    }
+
+    func togglePin(id: UUID, scope: NoteScope) {
+        if scope == .privateNote { togglePrivatePin(id: id) } else { togglePin(id: id) }
+    }
+
+    func cleanupIfEmpty(id: UUID, scope: NoteScope) {
+        if scope == .privateNote { cleanupPrivateIfEmpty(id: id) } else { cleanupIfEmpty(id: id) }
+    }
+
+    /// 列表层清理全部空笔记。只在列表 path 为空（真正回到列表、无编辑页）时调用；
+    /// 切 tab 时编辑页还在栈里，绝不能在这里删正在编辑的空笔记（白屏 bug 根因）。
+    func cleanupEmptyNotes(scope: NoteScope) {
+        switch scope {
+        case .normal:
+            let emptyIDs = notes.filter { $0.isEmptyContent }.map { $0.id }
+            guard !emptyIDs.isEmpty else { return }
+            notes.removeAll { emptyIDs.contains($0.id) }
+            scheduleSave()
+        case .privateNote:
+            guard privateLoaded else { return }
+            let emptyIDs = privateNotes.filter { $0.isEmptyContent }.map { $0.id }
+            guard !emptyIDs.isEmpty else { return }
+            privateNotes.removeAll { emptyIDs.contains($0.id) }
+            schedulePrivateSave()
+        }
     }
 
     // MARK: - 图片
