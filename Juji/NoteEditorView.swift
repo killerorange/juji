@@ -23,9 +23,11 @@ struct NoteEditorView: View {
     }
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var showTagSheet = false
+    @State private var showDiarySheet = false
+    @State private var draftDiaryDate = Date()
     @State private var showTransferConfirm = false
     @State private var transferError: String?
-    @State private var copiedToast = false
+    @State private var toastMessage: String?
     @State private var fullscreenImage: FullscreenImageItem?
     @State private var newTodoText = ""
 
@@ -50,8 +52,8 @@ struct NoteEditorView: View {
             }
         }
         .overlay(alignment: .top) {
-            if copiedToast {
-                Text("已复制")
+            if let toastMessage {
+                Text(toastMessage)
                     .font(.subheadline.weight(.medium))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -117,6 +119,9 @@ struct NoteEditorView: View {
             TagPickerSheet(noteID: noteID, scope: scope)
                 .environmentObject(store)
         }
+        .sheet(isPresented: $showDiarySheet) {
+            diaryDateSheet
+        }
         .fullScreenCover(item: $fullscreenImage) { item in
             FullscreenImageView(noteID: noteID, name: item.name)
                 .environmentObject(store)
@@ -126,6 +131,13 @@ struct NoteEditorView: View {
     private func editor(note: Note) -> some View {
         ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    // 日记日期行放正文上方：标记后立刻看得见、点得着。
+                    // 此前在正文框（minHeight 220）下方，常被键盘/滚动遮住，
+                    // 用户点了「日记」也不知道去哪改日期（0.4.2 反馈无改变）。
+                    if note.isDiary {
+                        diaryDateRow(note: note)
+                    }
+
                     TextEditor(text: bodyBinding)
                         .focused($bodyFocused)
                         .font(.body)
@@ -143,10 +155,6 @@ struct NoteEditorView: View {
                                     .allowsHitTesting(false)
                             }
                         }
-
-                    if note.isDiary {
-                        diaryDateRow(note: note)
-                    }
 
                     let links = Self.detectLinks(in: note.body)
                     if !links.isEmpty {
@@ -226,10 +234,14 @@ struct NoteEditorView: View {
     private func copyBody() {
         guard let note, !note.body.isEmpty else { return }
         UIPasteboard.general.string = note.body
-        withAnimation { copiedToast = true }
+        showToast("已复制")
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation { toastMessage = message }
         Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            withAnimation { copiedToast = false }
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            withAnimation { toastMessage = nil }
         }
     }
 
@@ -490,35 +502,106 @@ struct NoteEditorView: View {
         .contentShape(Rectangle())
     }
 
-    /// 日记日期可改（M4，规格 diaryDate 默认创建日、可改）。
+    /// 日记日期行（正文上方）：明确显示当前日期，点开弹窗改。
+    /// 用途就是补记以前的日记——把日期改到那一天，卡片按那天显示。
     private func diaryDateRow(note: Note) -> some View {
-        HStack(spacing: 8) {
-            Label("日记日期", systemImage: "calendar")
-                .font(.subheadline)
-                .foregroundStyle(.blue)
-            Spacer()
-            DatePicker("", selection: Binding(
-                // get 读 store 最新值（不用捕获的旧 note 快照），
-                // set 走专用方法立即落盘，卡片与重启都以新日期为准
-                get: { self.note?.diaryDate ?? note.createdAt },
-                set: { newDate in
-                    store.setDiaryDate(id: noteID, date: newDate, scope: scope)
-                }), displayedComponents: .date)
-                .labelsHidden()
+        Button {
+            draftDiaryDate = note.diaryDate ?? note.createdAt
+            dismissKeyboard()
+            showDiarySheet = true
+        } label: {
+            HStack(spacing: 8) {
+                Label("日记日期：\(diaryDateText(note.diaryDate ?? note.createdAt))",
+                      systemImage: "calendar")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.blue)
+                Spacer()
+                Text("修改")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(Color(.secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .buttonStyle(.plain)
     }
 
+    private func diaryDateText(_ date: Date) -> String {
+        if Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year) {
+            return date.formatted(.dateTime.month().day())
+        }
+        return date.formatted(.dateTime.year().month().day())
+    }
+
+    /// 选日记日期弹窗：图形日历 + 确认按钮，闭环不靠紧凑 DatePicker
+    /// 的小浮窗（容器内可能点不开/改了没确认感）。
+    private var diaryDateSheet: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                Text("补记以前的日记就把日期改到那一天，卡片会按这个日期显示。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                DatePicker("日记日期", selection: $draftDiaryDate,
+                           displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+                    .labelsHidden()
+                Button(role: .destructive) {
+                    if var n = note {
+                        n.isDiary = false
+                        store.update(n, scope: scope)
+                    }
+                    showDiarySheet = false
+                    showToast("已取消日记标记")
+                } label: {
+                    Text("取消日记标记")
+                        .font(.body)
+                        .foregroundStyle(.red)
+                }
+                Spacer()
+            }
+            .padding(16)
+            .navigationTitle("日记日期")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showDiarySheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确认") {
+                        // 立即落盘（setDiaryDate 内 flush），返回卡片立即变
+                        store.setDiaryDate(id: noteID, date: draftDiaryDate,
+                                           scope: scope)
+                        showDiarySheet = false
+                        showToast("日记日期已改为 \(diaryDateText(draftDiaryDate))")
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    /// 工具条「日记」：未标记则标记并立刻弹选日期（补记流程一步到位）；
+    /// 已标记则打开选日期弹窗（取消标记在弹窗里）。
     private func toggleDiary() {
         guard var n = note else { return }
-        n.isDiary.toggle()
-        if n.isDiary && n.diaryDate == nil {
-            n.diaryDate = n.createdAt
+        if !n.isDiary {
+            n.isDiary = true
+            if n.diaryDate == nil {
+                n.diaryDate = n.createdAt
+            }
+            store.update(n, scope: scope)
         }
-        store.update(n, scope: scope)
+        draftDiaryDate = n.diaryDate ?? n.createdAt
+        dismissKeyboard()
+        showDiarySheet = true
     }
 }
 
