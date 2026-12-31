@@ -12,7 +12,8 @@ struct NotesView: View {
     @EnvironmentObject private var store: NoteStore
     @State private var filter: NoteFilter = .all
     @State private var path: [UUID] = []
-    @State private var showPrivatePlaceholder = false
+    @State private var pendingTransferID: UUID?
+    @State private var transferError: String?
 
     private var filteredNotes: [Note] {
         let base = store.sortedNotes.filter { !$0.isEmptyContent }
@@ -48,10 +49,31 @@ struct NotesView: View {
             .navigationDestination(for: UUID.self) { id in
                 NoteEditorView(noteID: id)
             }
-            .alert("私密笔记 M2 到来", isPresented: $showPrivatePlaceholder) {
-                Button("知道了", role: .cancel) {}
+            .onChange(of: path) { _, newPath in
+                // 真正返回列表才清空笔记；切 tab 时 path 非空，不动正在编辑的笔记
+                if newPath.isEmpty {
+                    store.cleanupEmptyNotes(scope: .normal)
+                }
+            }
+            .alert("转到私密？", isPresented: Binding(
+                get: { pendingTransferID != nil },
+                set: { if !$0 { pendingTransferID = nil } })) {
+                Button("取消", role: .cancel) { pendingTransferID = nil }
+                Button("转私密") {
+                    if let id = pendingTransferID {
+                        transferError = store.transferToPrivate(id: id)
+                    }
+                    pendingTransferID = nil
+                }
             } message: {
-                Text("转私密会在 M2 随面容解锁一起做好，先记在普通笔记里。")
+                Text("转入后从普通列表消失，加密存储，需面容解锁才能查看。")
+            }
+            .alert("转入未完成", isPresented: Binding(
+                get: { transferError != nil },
+                set: { if !$0 { transferError = nil } })) {
+                Button("知道了", role: .cancel) { transferError = nil }
+            } message: {
+                Text(transferError ?? "")
             }
         }
     }
@@ -121,7 +143,7 @@ struct NotesView: View {
                                   systemImage: note.isPinned ? "pin.slash" : "pin")
                         }
                         Button {
-                            showPrivatePlaceholder = true
+                            pendingTransferID = note.id
                         } label: {
                             Label("转私密", systemImage: "lock")
                         }
@@ -186,6 +208,8 @@ struct NotesView: View {
 struct NoteCardView: View {
     @EnvironmentObject private var store: NoteStore
     let note: Note
+    /// 私密卡片不露正文预览与缩略图（规格 §3），只留标题与元信息。
+    var showPreview: Bool = true
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -201,7 +225,7 @@ struct NoteCardView: View {
                         .lineLimit(1)
                 }
 
-                if !note.previewText.isEmpty {
+                if showPreview && !note.previewText.isEmpty {
                     Text(note.previewText)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -211,7 +235,7 @@ struct NoteCardView: View {
                 metaRow
             }
             Spacer(minLength: 0)
-            if let first = note.imageNames.first {
+            if showPreview, let first = note.imageNames.first {
                 NoteThumbnail(noteID: note.id, name: first, size: 64)
             }
         }
