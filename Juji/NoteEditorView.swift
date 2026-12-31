@@ -498,11 +498,11 @@ struct NoteEditorView: View {
                 .foregroundStyle(.blue)
             Spacer()
             DatePicker("", selection: Binding(
-                get: { note.diaryDate ?? note.createdAt },
+                // get 读 store 最新值（不用捕获的旧 note 快照），
+                // set 走专用方法立即落盘，卡片与重启都以新日期为准
+                get: { self.note?.diaryDate ?? note.createdAt },
                 set: { newDate in
-                    guard var n = self.note else { return }
-                    n.diaryDate = newDate
-                    store.update(n, scope: scope)
+                    store.setDiaryDate(id: noteID, date: newDate, scope: scope)
                 }), displayedComponents: .date)
                 .labelsHidden()
         }
