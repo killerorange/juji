@@ -281,6 +281,7 @@ struct PrivateView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .contentMargins(.bottom, 88, for: .scrollContent)
     }
 
@@ -293,7 +294,7 @@ struct PrivateView: View {
                 .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(.blue)
                 .frame(width: 56, height: 56)
-                .floatingMaterial(in: Circle())
+                .solidFloating(in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
