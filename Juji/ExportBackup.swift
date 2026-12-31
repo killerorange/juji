@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - 分享
 
@@ -438,5 +439,125 @@ extension NoteStore {
             result += "这份备份不含私密，现有私密笔记已保留。"
         }
         return result
+    }
+}
+
+// MARK: - 恢复入口（0.4.2 三路并存）
+// 实测：LiveContainer 容器内 SwiftUI fileImporter 所有文件全灰选不了
+// （[.zip] 与 [.data] 均然），员工判断为容器 document picker 授权签发失败。
+// 三路：a) UIDocumentPicker 桥接选文件；b) 扫描已放入 Documents/Inbox 的 zip；
+// c) onOpenURL 接收外部分享文件进 Inbox。三路最终都走 restoreBackup 校验。
+
+/// a 路：UIDocumentPickerViewController 桥接。
+/// forOpeningContentTypes [.item]、asCopy:false；选中后在安全作用域内
+/// 拷贝到临时文件再回调，恢复校验读临时文件，不依赖原文件授权存活。
+struct BackupDocumentPicker: UIViewControllerRepresentable {
+    var onPick: (URL) -> Void
+    var onCancel: () -> Void
+    var onFail: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item],
+                                                    asCopy: false)
+        picker.delegate = context.coordinator
+        // 多选模式：文件上出现小圆圈点选（与微信选文件一致），
+        // 用户实测单选模式在容器内无圆圈、点不中；回调只取第一个文件恢复。
+        picker.allowsMultipleSelection = true
+        return picker
+    }
+
+    func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let parent: BackupDocumentPicker
+        init(_ parent: BackupDocumentPicker) { self.parent = parent }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController,
+                            didPickDocumentsAt urls: [URL]) {
+            guard let url = urls.first else {
+                parent.onFail("没选到备份文件，请重试。")
+                return
+            }
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("juji-restore-pick-\(UUID().uuidString).zip")
+            do {
+                try FileManager.default.copyItem(at: url, to: dest)
+                parent.onPick(dest)
+            } catch {
+                parent.onFail("读取所选文件失败：\(error.localizedDescription)。可以改用「扫描已放入的备份」。")
+            }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.onCancel()
+        }
+    }
+}
+
+/// b 路扫描到的候选备份文件。
+struct BackupCandidate: Identifiable {
+    let url: URL
+    let size: Int64
+    let modified: Date?
+    var id: String { url.path }
+    var name: String { url.lastPathComponent }
+}
+
+extension NoteStore {
+    var inboxURL: URL { documentsURL.appendingPathComponent("Inbox", isDirectory: true) }
+
+    /// b 路：扫描 Documents 与 Documents/Inbox 顶层的 .zip 文件，
+    /// 按修改时间倒序。只列文件不校验内容，校验在恢复时做。
+    func scanBackupZips() -> [BackupCandidate] {
+        let fm = FileManager.default
+        var result: [BackupCandidate] = []
+        for dir in [documentsURL, inboxURL] {
+            guard let files = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey])
+            else { continue }
+            for file in files where file.pathExtension.lowercased() == "zip" {
+                let values = try? file.resourceValues(
+                    forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey])
+                guard values?.isRegularFile == true else { continue }
+                result.append(BackupCandidate(
+                    url: file,
+                    size: Int64(values?.fileSize ?? 0),
+                    modified: values?.contentModificationDate))
+            }
+        }
+        return result.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
+    }
+
+    /// c 路：onOpenURL 收到的外部分享文件，拷贝进 Documents/Inbox，
+    /// 之后在设置页「扫描已放入的备份」里点选恢复。
+    /// 返回给用户看的提示文案。容器内分享目标可能是 LiveContainer 本身，
+    /// 此路不保证通，文案不承诺。
+    @discardableResult
+    func stageIncomingBackup(from url: URL) -> String {
+        let fm = FileManager.default
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        do {
+            try fm.createDirectory(at: inboxURL, withIntermediateDirectories: true)
+            var dest = inboxURL.appendingPathComponent(url.lastPathComponent)
+            if fm.fileExists(atPath: dest.path) {
+                let stamp = Int(Date().timeIntervalSince1970)
+                dest = inboxURL.appendingPathComponent(
+                    "\(url.deletingPathExtension().lastPathComponent)-\(stamp).\(url.pathExtension)")
+            }
+            try fm.copyItem(at: url, to: dest)
+            let message = "已收到文件「\(dest.lastPathComponent)」，到设置页点「从备份恢复」→「扫描已放入的备份」即可恢复。"
+            incomingBackupNotice = message
+            return message
+        } catch {
+            let message = "收到文件但保存失败：\(error.localizedDescription)。请改用设置页的恢复入口。"
+            incomingBackupNotice = message
+            return message
+        }
     }
 }
