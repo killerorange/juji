@@ -42,6 +42,8 @@ struct SearchView: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    .scrollEdgeEffectStyle(.soft, for: .bottom)
+                    .contentMargins(.bottom, 88, for: .scrollContent)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
