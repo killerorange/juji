@@ -19,16 +19,22 @@ struct PrivateView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ZStack {
-                if !store.isPrivateUnlocked {
-                    lockScreen
-                } else if !store.privateLoaded {
-                    loadErrorScreen
-                } else if visibleNotes.isEmpty {
-                    emptyState
-                } else {
-                    noteList
+            // 顶部补与笔记页胶囊行等高的占位（锁定/解锁态都在），
+            // 切 tab 时内容区不上下窜（用户 0.4.2 定位的底栏闪动原因）
+            VStack(spacing: 0) {
+                TabTopBarPlaceholder()
+                ZStack {
+                    if !store.isPrivateUnlocked {
+                        lockScreen
+                    } else if !store.privateLoaded {
+                        loadErrorScreen
+                    } else if visibleNotes.isEmpty {
+                        emptyState
+                    } else {
+                        noteList
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(.systemGroupedBackground))
