@@ -9,7 +9,7 @@ struct SettingsView: View {
     private var versionText: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-        return "橘记 \(version)（\(build)）· M0 空壳"
+        return "橘记 \(version)（\(build)）· M1 核心笔记"
     }
 
     var body: some View {
