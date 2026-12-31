@@ -23,13 +23,7 @@ struct SettingsView: View {
     @State private var totalWordText = "计算中"
     @State private var shareFile: ShareFileItem?
     @State private var showBackupOptions = false
-    @State private var showRestoreOptions = false
-    @State private var showScanList = false
-    @State private var scanCandidates: [BackupCandidate] = []
     @State private var pendingRestoreURL: URL?
-    /// 扫描列表 sheet 关闭后再转成 pendingRestoreURL 弹确认，
-    /// 避免 sheet 关闭动画中 alert 被吞（选中无反应假象）。
-    @State private var stagedRestoreURL: URL?
     @State private var resultMessage: String?
 
     private var versionText: String {
@@ -140,32 +134,6 @@ struct SettingsView: View {
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("含私密的备份只打包加密文件，密钥不进备份：备份丢了也打不开私密，但换机后私密可能解不开。")
-            }
-            .confirmationDialog("从备份恢复", isPresented: $showRestoreOptions,
-                                titleVisibility: .visible) {
-                // 扫描路绕开系统选择器、容器内最稳，排第一并标推荐
-                Button("扫描已放入的备份（推荐）") {
-                    scanCandidates = store.scanBackupZips()
-                    showScanList = true
-                }
-                Button("选择备份文件") {
-                    // 原生模态呈现 picker（不再塞 SwiftUI sheet）；
-                    // 回调已等 picker 关闭后才触发，确认/错误弹窗必达
-                    BackupPickerPresenter.present(
-                        onPick: { url in pendingRestoreURL = url },
-                        onFail: { message in resultMessage = message })
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("推荐先用扫描：把备份 zip 通过文件 App 复制到 LiveContainer 的橘记 Documents 文件夹，再扫描点选恢复。容器内用系统选择器选文件可能点「打开」无反应。")
-            }
-            .sheet(isPresented: $showScanList, onDismiss: {
-                if let staged = stagedRestoreURL {
-                    stagedRestoreURL = nil
-                    pendingRestoreURL = staged
-                }
-            }) {
-                scanListSheet
             }
             .alert("从备份恢复？", isPresented: Binding(
                 get: { pendingRestoreURL != nil },
@@ -332,7 +300,13 @@ struct SettingsView: View {
                 }
                 .glassCapsule(interactive: true)
                 Button {
-                    showRestoreOptions = true
+                    // 0.4.4：选择文件恢复已实测通，点按钮直达文件选择器，
+                    // 不再弹恢复选项弹窗（扫描入口已去除）。
+                    // 原生模态呈现 picker；回调等 picker 关闭后才触发，
+                    // 覆盖确认/错误弹窗必达。
+                    BackupPickerPresenter.present(
+                        onPick: { url in pendingRestoreURL = url },
+                        onFail: { message in resultMessage = message })
                 } label: {
                     Text("从备份恢复")
                         .font(.body.weight(.medium))
@@ -452,66 +426,6 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-    }
-
-    // MARK: - 扫描已放入的备份（b 路）
-
-    private var scanListSheet: some View {
-        NavigationStack {
-            Group {
-                if scanCandidates.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "tray")
-                            .font(.system(size: 36, weight: .light))
-                            .foregroundStyle(.secondary)
-                        Text("还没找到备份文件")
-                            .font(.headline)
-                        Text("把备份 zip 通过文件 App 复制到 LiveContainer 的橘记 Documents 文件夹，或用分享菜单发给橘记，然后回到这里重新扫描。")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    List(scanCandidates) { candidate in
-                        Button {
-                            // 先关 sheet，onDismiss 里再弹覆盖确认
-                            stagedRestoreURL = candidate.url
-                            showScanList = false
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(candidate.name)
-                                    .font(.body)
-                                    .foregroundStyle(.primary)
-                                Text(candidateDetail(candidate))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("已放入的备份")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showScanList = false }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("重新扫描") { scanCandidates = store.scanBackupZips() }
-                }
-            }
-        }
-    }
-
-    private func candidateDetail(_ candidate: BackupCandidate) -> String {
-        let size = ByteCountFormatter.string(fromByteCount: candidate.size, countStyle: .file)
-        guard let modified = candidate.modified else { return size }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "yyyy-MM-dd HH:mm"
-        return "\(size) · \(f.string(from: modified))"
     }
 
     // MARK: - 动作
