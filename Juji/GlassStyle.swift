@@ -1,0 +1,27 @@
+import SwiftUI
+
+/// 橘记液态玻璃材质（控件层专用，照橘听 GlassStyle，iOS 26 起步无回退分支）：
+/// 只用于按钮、胶囊等控件层，正文区保持白卡+浅灰底，不满屏玻璃。
+extension View {
+    /// 玻璃背景。interactive=true 时带按压形变（按钮类控件）。
+    func glassSurface<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
+        self
+            .glassEffect(
+                (interactive ? Glass.regular.interactive() : Glass.regular)
+                    .tint(Color.primary.opacity(0.08)),
+                in: shape)
+            .overlay {
+                shape.stroke(Color.primary.opacity(0.14), lineWidth: 0.75)
+            }
+            .shadow(color: Color.black.opacity(0.10), radius: 8, y: 3)
+    }
+
+    func glassCapsule(interactive: Bool = false) -> some View {
+        glassSurface(in: Capsule(), interactive: interactive)
+    }
+
+    /// Tab 页大标题（照橘听/橘读）：iOS 26 inlineLarge 紧贴状态栏下方。
+    func tabTitleDisplayMode() -> some View {
+        self.toolbarTitleDisplayMode(.inlineLarge)
+    }
+}
