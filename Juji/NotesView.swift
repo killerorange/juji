@@ -11,7 +11,7 @@ enum NoteFilter: Equatable {
 struct NotesView: View {
     @EnvironmentObject private var store: NoteStore
     @State private var filter: NoteFilter = .all
-    @State private var editingID: UUID?
+    @State private var path: [UUID] = []
     @State private var showPrivatePlaceholder = false
 
     private var filteredNotes: [Note] {
@@ -25,7 +25,7 @@ struct NotesView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ZStack(alignment: .bottomTrailing) {
                 Color(.systemGroupedBackground).ignoresSafeArea()
 
@@ -37,14 +37,15 @@ struct NotesView: View {
                         noteList
                     }
                 }
-
+            }
+            .overlay(alignment: .bottomTrailing) {
                 addButton
                     .padding(.trailing, 20)
                     .padding(.bottom, 16)
             }
             .navigationTitle("笔记")
             .tabTitleDisplayMode()
-            .navigationDestination(item: $editingID) { id in
+            .navigationDestination(for: UUID.self) { id in
                 NoteEditorView(noteID: id)
             }
             .alert("私密笔记 M2 到来", isPresented: $showPrivatePlaceholder) {
@@ -100,7 +101,7 @@ struct NotesView: View {
             ForEach(filteredNotes) { note in
                 NoteCardView(note: note)
                     .contentShape(Rectangle())
-                    .onTapGesture { editingID = note.id }
+                    .onTapGesture { path.append(note.id) }
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
@@ -134,6 +135,7 @@ struct NotesView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 88, for: .scrollContent)
     }
 
     private var emptyState: some View {
@@ -163,14 +165,16 @@ struct NotesView: View {
 
     private var addButton: some View {
         Button {
+            guard path.isEmpty else { return }
             let note = store.createNote()
-            editingID = note.id
+            path.append(note.id)
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(.blue)
                 .frame(width: 56, height: 56)
                 .glassSurface(in: Circle(), interactive: true)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("新建笔记")
