@@ -31,7 +31,7 @@ struct SettingsView: View {
     private var versionText: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-        return "橘记 \(version)（\(build)）· M3 统计导出备份"
+        return "橘记 \(version)（\(build)）· M4 打磨"
     }
 
     private var wordFingerprint: String {
@@ -58,6 +58,7 @@ struct SettingsView: View {
                     appearanceCard
                     exportCard
                     backupCard
+                    storageCard
                     privateInfoCard
                     probeCard(
                         title: "面容探针",
@@ -133,7 +134,7 @@ struct SettingsView: View {
                 Text("含私密的备份只打包加密文件，密钥不进备份：备份丢了也打不开私密，但换机后私密可能解不开。")
             }
             .fileImporter(isPresented: $showRestorePicker,
-                          allowedContentTypes: [.zip]) { result in
+                          allowedContentTypes: [.data]) { result in
                 switch result {
                 case .success(let url):
                     pendingRestoreURL = url
@@ -338,6 +339,43 @@ struct SettingsView: View {
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    // MARK: - 存储占用 / 清理（M4）
+
+    @State private var storageText = "计算中"
+    private var storageCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("存储", systemImage: "internaldrive.fill").font(.headline)
+            Text("橘记数据占用 \(storageText)（含图片与私密密文）。清理只删不属于任何笔记的孤儿图片；私密未解锁时不清理，避免误删私密图片。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button {
+                resultMessage = store.cleanupOrphanImages()
+                refreshStorage()
+            } label: {
+                Text("清理孤儿图片")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.blue)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+            }
+            .glassCapsule(interactive: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .onAppear { refreshStorage() }
+    }
+
+    private func refreshStorage() {
+        let url = store.documentsURL
+        Task.detached(priority: .utility) {
+            let bytes = NoteStore.directorySize(url)
+            let text = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+            await MainActor.run { storageText = text }
+        }
     }
 
     // MARK: - 私密说明 / 探针
