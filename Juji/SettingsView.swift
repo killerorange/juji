@@ -23,8 +23,6 @@ struct SettingsView: View {
     @State private var totalWordText = "计算中"
     @State private var shareFile: ShareFileItem?
     @State private var showBackupOptions = false
-    @State private var pendingRestoreURL: URL?
-    @State private var resultMessage: String?
 
     private var versionText: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
@@ -134,24 +132,6 @@ struct SettingsView: View {
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("含私密的备份只打包加密文件，密钥不进备份：备份丢了也打不开私密，但换机后私密可能解不开。")
-            }
-            .alert("从备份恢复？", isPresented: Binding(
-                get: { pendingRestoreURL != nil },
-                set: { if !$0 { pendingRestoreURL = nil } })) {
-                Button("取消", role: .cancel) { pendingRestoreURL = nil }
-                Button("覆盖恢复", role: .destructive) {
-                    if let url = pendingRestoreURL { performRestore(url) }
-                    pendingRestoreURL = nil
-                }
-            } message: {
-                Text("恢复会用备份覆盖现在的普通笔记、图片和统计。校验不过不会动现有数据；备份不含私密时，现有私密会保留。")
-            }
-            .alert("提示", isPresented: Binding(
-                get: { resultMessage != nil },
-                set: { if !$0 { resultMessage = nil } })) {
-                Button("知道了", role: .cancel) { resultMessage = nil }
-            } message: {
-                Text(resultMessage ?? "")
             }
         }
     }
@@ -265,7 +245,7 @@ struct SettingsView: View {
                 if let url = store.exportAllMarkdownZip(scope: .normal) {
                     shareFile = ShareFileItem(url: url)
                 } else {
-                    resultMessage = "导出失败，请重试。"
+                    NativeAlert.message("导出失败，请重试。")
                 }
             } label: {
                 Text("导出全部笔记（Markdown）")
@@ -303,10 +283,14 @@ struct SettingsView: View {
                     // 0.4.4：选择文件恢复已实测通，点按钮直达文件选择器，
                     // 不再弹恢复选项弹窗（扫描入口已去除）。
                     // 原生模态呈现 picker；回调等 picker 关闭后才触发，
-                    // 覆盖确认/错误弹窗必达。
+                    // 覆盖确认/错误走 UIKit 原生弹窗必达。
                     BackupPickerPresenter.present(
-                        onPick: { url in pendingRestoreURL = url },
-                        onFail: { message in resultMessage = message })
+                        onPick: { url, name in
+                            NativeAlert.confirmRestore(fileName: name) {
+                                performRestore(url)
+                            }
+                        },
+                        onFail: { message in NativeAlert.message(message) })
                 } label: {
                     Text("从备份恢复")
                         .font(.body.weight(.medium))
@@ -350,7 +334,7 @@ struct SettingsView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button {
-                resultMessage = store.cleanupOrphanImages()
+                NativeAlert.message(store.cleanupOrphanImages())
                 refreshStorage()
             } label: {
                 Text("清理孤儿图片")
@@ -443,14 +427,14 @@ struct SettingsView: View {
             if let url {
                 shareFile = ShareFileItem(url: url)
             } else {
-                resultMessage = "备份失败，请重试。"
+                NativeAlert.message("备份失败，请重试。")
             }
         }
     }
 
     private func performRestore(_ url: URL) {
-        // 从覆盖确认 alert 里触发：结果提示延迟到 alert 关闭后，
-        // 保证恢复成功/失败必有可见反馈
+        // 覆盖确认走 UIKit 原生弹窗（NativeAlert），结果提示同样原生呈现，
+        // 绕开 SwiftUI 多 alert 同挂一处互相吞的坑（0.4.4 选文件无反应）。
         let message: String
         do {
             message = try store.restoreBackup(from: url)
@@ -458,8 +442,6 @@ struct SettingsView: View {
         } catch {
             message = "恢复失败：\(error.localizedDescription)"
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            resultMessage = message
-        }
+        NativeAlert.message(message)
     }
 }
