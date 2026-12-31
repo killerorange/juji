@@ -11,9 +11,18 @@ final class NoteStore: ObservableObject {
     @Published var tags: [Tag] = []
     /// c 路恢复：onOpenURL 收到外部分享文件后的提示（ContentView 弹窗）。
     @Published var incomingBackupNotice: String?
-    /// 每日统计流水（M3，只记普通笔记）
+    /// 每日统计流水（M3，只记普通笔记；普通按编辑日，日记见 diaryStatEntries 分桶）
     @Published private(set) var statsDays: [DailyStat] = []
+    /// 日记分桶记账：展示时从流水扣除原归属、按 diaryDate 加回，防双计
+    @Published private(set) var diaryStatEntries: [DiaryStatEntry] = []
     private var countedCreationIDs: Set<UUID> = []
+    /// 普通笔记在流水里的归属（标记日记时精确扣除用）
+    private var noteContributions: [NoteStatContribution] = []
+
+    /// 展示用有效统计日（柱状图/本期字数/本期新建/记录天数/分享图统一口径）
+    var effectiveStatsDays: [DailyStat] {
+        StatsMath.effectiveDays(flowDays: statsDays, diaryEntries: diaryStatEntries)
+    }
 
     // MARK: 私密状态（M2）
     /// 私密笔记只在解锁且解密成功后驻留内存，锁定即清空；不跨启动保留。
@@ -53,6 +62,7 @@ final class NoteStore: ObservableObject {
         // 顺手清掉历史空笔记
         notes = lib.notes.filter { !$0.isEmptyContent }
         tags = lib.tags
+        reconcileDiaryStatEntries()
     }
 
     private func loadStats() {
@@ -62,11 +72,15 @@ final class NoteStore: ObservableObject {
         guard let file = try? decoder.decode(StatsFile.self, from: data) else { return }
         statsDays = file.days
         countedCreationIDs = Set(file.countedCreationIDs)
+        diaryStatEntries = file.diaryEntries
+        noteContributions = file.noteContributions
     }
 
     func saveStatsNow() {
         let file = StatsFile(days: statsDays.sorted { $0.day < $1.day },
-                             countedCreationIDs: Array(countedCreationIDs))
+                             countedCreationIDs: Array(countedCreationIDs),
+                             diaryEntries: diaryStatEntries,
+                             noteContributions: noteContributions)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -74,7 +88,131 @@ final class NoteStore: ObservableObject {
         try? data.write(to: statsURL, options: [.atomic])
     }
 
-    /// 统计流水记录（只在普通笔记 update 时调用，私密不计）。
+    // MARK: - 统计记账（普通按编辑日流水；日记按 diaryDate 虚拟分桶）
+
+    private func flowStatIndex(forDay key: String) -> Int {
+        if let found = statsDays.firstIndex(where: { $0.day == key }) { return found }
+        statsDays.append(DailyStat(day: key))
+        return statsDays.count - 1
+    }
+
+    private func contributionIndex(for noteID: UUID) -> Int {
+        if let found = noteContributions.firstIndex(where: { $0.noteID == noteID }) {
+            return found
+        }
+        noteContributions.append(NoteStatContribution(noteID: noteID))
+        return noteContributions.count - 1
+    }
+
+    /// 把一次普通口径增量记入流水，并同步记归属（供日后标记日记扣除）。
+    private func recordFlow(noteID: UUID, wordGain: Int, todoDelta: Int,
+                            isCreation: Bool, edited: Bool) {
+        guard wordGain > 0 || todoDelta != 0 || isCreation || edited else { return }
+        let key = StatsMath.dayKey(for: Date())
+        let idx = flowStatIndex(forDay: key)
+        statsDays[idx].wordDelta += wordGain
+        statsDays[idx].todoDelta += todoDelta
+        if isCreation {
+            statsDays[idx].createdCount += 1
+            countedCreationIDs.insert(noteID)
+        }
+        if edited && !statsDays[idx].editedNoteIDs.contains(noteID) {
+            statsDays[idx].editedNoteIDs.append(noteID)
+        }
+        if wordGain > 0 || isCreation {
+            let cIdx = contributionIndex(for: noteID)
+            if wordGain > 0 {
+                noteContributions[cIdx].flowWordsByDay[key, default: 0] += wordGain
+            }
+            if isCreation {
+                noteContributions[cIdx].flowCreatedDay = key
+            }
+        }
+    }
+
+    /// 为一篇日记建分桶条目：流水归属优先用归属记账精确扣除；
+    /// 记账缺失的历史部分（0.4.4 前写的）按当前字数估算归到创建日，
+    /// 展示扣除时钳制不为负。diaryWords 取字数与流水归属的较大者，
+    /// 保证删字不回扣的历史总量不丢。
+    private func makeDiaryEntry(for note: Note) -> DiaryStatEntry {
+        var flowWords = noteContributions.first { $0.noteID == note.id }?.flowWordsByDay ?? [:]
+        let attributed = flowWords.values.reduce(0, +)
+        if note.wordCount > attributed {
+            flowWords[StatsMath.dayKey(for: note.createdAt), default: 0]
+                += note.wordCount - attributed
+        }
+        let flowCreatedDay = noteContributions.first { $0.noteID == note.id }?.flowCreatedDay
+            ?? (countedCreationIDs.contains(note.id)
+                ? StatsMath.dayKey(for: note.createdAt) : nil)
+        return DiaryStatEntry(
+            noteID: note.id,
+            diaryDay: StatsMath.dayKey(for: note.diaryDate ?? note.createdAt),
+            diaryWords: max(note.wordCount, flowWords.values.reduce(0, +)),
+            diaryCreatedCount: note.isEmptyContent ? 0 : 1,
+            flowWordsByDay: flowWords,
+            flowCreatedDay: flowCreatedDay)
+    }
+
+    /// 取已有条目，没有就按当前笔记状态补建（历史日记首次纳入分桶）。
+    @discardableResult
+    private func ensureDiaryEntry(for note: Note) -> Int {
+        if let found = diaryStatEntries.firstIndex(where: { $0.noteID == note.id }) {
+            return found
+        }
+        diaryStatEntries.append(makeDiaryEntry(for: note))
+        return diaryStatEntries.count - 1
+    }
+
+    /// 取消日记标记：日记期间的增量/新建落回流水编辑日，删条目后
+    /// 原流水归属自动恢复展示，回到创建/编辑口径，不双计也不丢失。
+    private func removeDiaryEntry(noteID: UUID) {
+        guard let idx = diaryStatEntries.firstIndex(where: { $0.noteID == noteID }) else { return }
+        let entry = diaryStatEntries.remove(at: idx)
+        for (day, words) in entry.diaryGainWordsByDay where words > 0 {
+            statsDays[flowStatIndex(forDay: day)].wordDelta += words
+            let cIdx = contributionIndex(for: noteID)
+            noteContributions[cIdx].flowWordsByDay[day, default: 0] += words
+        }
+        if let createdDay = entry.diaryCreatedFlowDay {
+            statsDays[flowStatIndex(forDay: createdDay)].createdCount += 1
+            let cIdx = contributionIndex(for: noteID)
+            if noteContributions[cIdx].flowCreatedDay == nil {
+                noteContributions[cIdx].flowCreatedDay = createdDay
+            }
+        }
+    }
+
+    /// 启动/恢复后对齐：现有普通日记补建条目并同步分桶日；
+    /// 已明确取消标记的普通笔记移除条目（增量落回流水）；
+    /// 已删/已转私密的条目不在普通列表里，保留冻结不回扣。
+    private func reconcileDiaryStatEntries() {
+        var changed = false
+        for note in notes {
+            if note.isDiary {
+                let hadEntry = diaryStatEntries.contains { $0.noteID == note.id }
+                let idx = ensureDiaryEntry(for: note)
+                let day = StatsMath.dayKey(for: note.diaryDate ?? note.createdAt)
+                if diaryStatEntries[idx].diaryDay != day {
+                    diaryStatEntries[idx].diaryDay = day
+                    changed = true
+                }
+                if diaryStatEntries[idx].diaryCreatedCount == 0 && !note.isEmptyContent {
+                    diaryStatEntries[idx].diaryCreatedCount = 1
+                    changed = true
+                }
+                if !hadEntry { changed = true }
+            } else if diaryStatEntries.contains(where: { $0.noteID == note.id }) {
+                removeDiaryEntry(noteID: note.id)
+                changed = true
+            }
+        }
+        if changed { saveStatsNow() }
+    }
+
+    /// 统计记录（只在普通笔记 update 时调用，私密不计）。
+    /// 普通→普通：流水；普通→日记：先记流水再建分桶条目扣除；
+    /// 日记→日记：字数增量/新建进分桶，待办仍记流水编辑日；
+    /// 日记→普通：条目增量落回流水后按普通记本次。
     private func recordStats(old: Note, new: Note) {
         let wordGain = max(0, new.wordCount - old.wordCount)
         let todoDelta = new.doneTodoCount - old.doneTodoCount
@@ -82,28 +220,46 @@ final class NoteStore: ObservableObject {
             || new.imageNames != old.imageNames
         let isCreation = old.isEmptyContent && !new.isEmptyContent
             && !countedCreationIDs.contains(new.id)
-        guard wordGain > 0 || todoDelta != 0 || contentChanged || isCreation else { return }
-        let key = StatsMath.dayKey(for: Date())
-        let idx: Int
-        if let found = statsDays.firstIndex(where: { $0.day == key }) {
-            idx = found
-        } else {
-            statsDays.append(DailyStat(day: key))
-            idx = statsDays.count - 1
-        }
-        statsDays[idx].wordDelta += wordGain
-        statsDays[idx].todoDelta += todoDelta
-        if isCreation {
-            statsDays[idx].createdCount += 1
-            countedCreationIDs.insert(new.id)
-        }
-        if contentChanged && !statsDays[idx].editedNoteIDs.contains(new.id) {
-            statsDays[idx].editedNoteIDs.append(new.id)
+
+        switch (old.isDiary, new.isDiary) {
+        case (false, false):
+            recordFlow(noteID: new.id, wordGain: wordGain, todoDelta: todoDelta,
+                       isCreation: isCreation, edited: contentChanged)
+        case (false, true):
+            recordFlow(noteID: new.id, wordGain: wordGain, todoDelta: todoDelta,
+                       isCreation: isCreation, edited: contentChanged)
+            let idx = ensureDiaryEntry(for: new)
+            diaryStatEntries[idx].diaryDay =
+                StatsMath.dayKey(for: new.diaryDate ?? new.createdAt)
+        case (true, true):
+            let idx = ensureDiaryEntry(for: old)
+            diaryStatEntries[idx].diaryDay =
+                StatsMath.dayKey(for: new.diaryDate ?? new.createdAt)
+            if wordGain > 0 {
+                diaryStatEntries[idx].diaryWords += wordGain
+                diaryStatEntries[idx]
+                    .diaryGainWordsByDay[StatsMath.dayKey(for: Date()), default: 0] += wordGain
+            }
+            if isCreation {
+                diaryStatEntries[idx].diaryCreatedCount = 1
+                diaryStatEntries[idx].diaryCreatedFlowDay = StatsMath.dayKey(for: Date())
+                countedCreationIDs.insert(new.id)
+            }
+            if todoDelta != 0 {
+                recordFlow(noteID: new.id, wordGain: 0, todoDelta: todoDelta,
+                           isCreation: false, edited: false)
+            }
+        case (true, false):
+            _ = ensureDiaryEntry(for: old)
+            removeDiaryEntry(noteID: new.id)
+            recordFlow(noteID: new.id, wordGain: wordGain, todoDelta: todoDelta,
+                       isCreation: isCreation, edited: contentChanged)
         }
     }
 
-    /// 记录天数：有流水活动的不同自然日数（M3 起记，之前不编造）。
-    var recordDayCount: Int { statsDays.filter { $0.hasActivity }.count }
+    /// 记录天数：有效统计日里有活动的不同自然日数
+    /// （日记按 diaryDate 算一天，与柱状图口径一致）。
+    var recordDayCount: Int { effectiveStatsDays.filter { $0.hasActivity }.count }
     /// 待办完成数：普通笔记当前已勾选总数（与实际对得上）。
     var doneTodoTotal: Int {
         notes.filter { !$0.isEmptyContent }.reduce(0) { $0 + $1.doneTodoCount }
@@ -178,6 +334,8 @@ final class NoteStore: ObservableObject {
 
     func delete(id: UUID) {
         notes.removeAll { $0.id == id }
+        // 日记分桶条目保留冻结：删笔记不回扣历史柱子
+        noteContributions.removeAll { $0.noteID == id }
         try? FileManager.default.removeItem(at: imageDir(noteID: id))
         scheduleSave()
     }
@@ -421,6 +579,10 @@ final class NoteStore: ObservableObject {
             privateNotes.insert(note, at: 0)
             return privateSaveError ?? "转出失败，笔记仍在私密里。"
         }
+        // 转回普通成功后对齐分桶：日记同步 diaryDate，
+        // 私密期间取消标记的增量落回流水
+        reconcileDiaryStatEntries()
+        flush()
         return nil
     }
 
@@ -443,6 +605,13 @@ final class NoteStore: ObservableObject {
             notes[idx].diaryDate = date
             notes[idx].isDiary = true
             notes[idx].updatedAt = Date()
+            // 统计柱子随日记日期移动：同步分桶日（flush 内 saveStatsNow 落盘）
+            let entryIdx = ensureDiaryEntry(for: notes[idx])
+            diaryStatEntries[entryIdx].diaryDay = StatsMath.dayKey(for: date)
+            if diaryStatEntries[entryIdx].diaryCreatedCount == 0
+                && !notes[idx].isEmptyContent {
+                diaryStatEntries[entryIdx].diaryCreatedCount = 1
+            }
             flush()
         case .privateNote:
             guard privateLoaded,
@@ -582,7 +751,9 @@ extension NoteStore {
         notes = []
         tags = []
         statsDays = []
+        diaryStatEntries = []
         countedCreationIDs = []
+        noteContributions = []
         load()
     }
 }
