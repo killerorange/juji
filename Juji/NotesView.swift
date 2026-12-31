@@ -166,6 +166,7 @@ struct NotesView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .contentMargins(.bottom, 88, for: .scrollContent)
     }
 
@@ -204,7 +205,7 @@ struct NotesView: View {
                 .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(.blue)
                 .frame(width: 56, height: 56)
-                .floatingMaterial(in: Circle())
+                .solidFloating(in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -286,7 +287,11 @@ struct NoteCardView: View {
 
     private var diaryDateText: String {
         let date = note.diaryDate ?? note.createdAt
-        return date.formatted(.dateTime.month().day())
+        // 非今年带年份，避免改完日期看不出是哪一年
+        if Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year) {
+            return date.formatted(.dateTime.month().day())
+        }
+        return date.formatted(.dateTime.year().month().day())
     }
 }
 
