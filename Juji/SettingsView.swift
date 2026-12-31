@@ -24,10 +24,12 @@ struct SettingsView: View {
     @State private var shareFile: ShareFileItem?
     @State private var showBackupOptions = false
     @State private var showRestoreOptions = false
-    @State private var showDocumentPicker = false
     @State private var showScanList = false
     @State private var scanCandidates: [BackupCandidate] = []
     @State private var pendingRestoreURL: URL?
+    /// 扫描列表 sheet 关闭后再转成 pendingRestoreURL 弹确认，
+    /// 避免 sheet 关闭动画中 alert 被吞（选中无反应假象）。
+    @State private var stagedRestoreURL: URL?
     @State private var resultMessage: String?
 
     private var versionText: String {
@@ -54,6 +56,9 @@ struct SettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    // 顶部对齐笔记页胶囊行高度：外层 padding 16 + 本占位 22
+                    // + VStack 间距 16 = 54，与胶囊行等高，切 tab 不上下窜
+                    Color.clear.frame(height: 22).accessibilityHidden(true)
                     profileCard
                     dataCards
                     statsEntry
@@ -138,29 +143,28 @@ struct SettingsView: View {
             }
             .confirmationDialog("从备份恢复", isPresented: $showRestoreOptions,
                                 titleVisibility: .visible) {
-                Button("选择备份文件") { showDocumentPicker = true }
-                Button("扫描已放入的备份") {
+                // 扫描路绕开系统选择器、容器内最稳，排第一并标推荐
+                Button("扫描已放入的备份（推荐）") {
                     scanCandidates = store.scanBackupZips()
                     showScanList = true
                 }
+                Button("选择备份文件") {
+                    // 原生模态呈现 picker（不再塞 SwiftUI sheet）；
+                    // 回调已等 picker 关闭后才触发，确认/错误弹窗必达
+                    BackupPickerPresenter.present(
+                        onPick: { url in pendingRestoreURL = url },
+                        onFail: { message in resultMessage = message })
+                }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("容器内选文件可能全灰选不了；选不了就把备份 zip 通过文件 App 复制到 LiveContainer 的橘记 Documents 文件夹，再用「扫描已放入的备份」。")
+                Text("推荐先用扫描：把备份 zip 通过文件 App 复制到 LiveContainer 的橘记 Documents 文件夹，再扫描点选恢复。容器内用系统选择器选文件可能点「打开」无反应。")
             }
-            .sheet(isPresented: $showDocumentPicker) {
-                BackupDocumentPicker(
-                    onPick: { url in
-                        showDocumentPicker = false
-                        pendingRestoreURL = url
-                    },
-                    onCancel: { showDocumentPicker = false },
-                    onFail: { message in
-                        showDocumentPicker = false
-                        resultMessage = message
-                    })
-                    .ignoresSafeArea()
-            }
-            .sheet(isPresented: $showScanList) {
+            .sheet(isPresented: $showScanList, onDismiss: {
+                if let staged = stagedRestoreURL {
+                    stagedRestoreURL = nil
+                    pendingRestoreURL = staged
+                }
+            }) {
                 scanListSheet
             }
             .alert("从备份恢复？", isPresented: Binding(
@@ -472,8 +476,9 @@ struct SettingsView: View {
                 } else {
                     List(scanCandidates) { candidate in
                         Button {
+                            // 先关 sheet，onDismiss 里再弹覆盖确认
+                            stagedRestoreURL = candidate.url
                             showScanList = false
-                            pendingRestoreURL = candidate.url
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(candidate.name)
@@ -517,19 +522,30 @@ struct SettingsView: View {
     }
 
     private func makeBackup(includesPrivate: Bool) {
-        if let url = store.makeBackup(includesPrivate: includesPrivate) {
-            shareFile = ShareFileItem(url: url)
-        } else {
-            resultMessage = "备份失败，请重试。"
+        // 从 confirmationDialog 里触发：等弹窗关闭后再弹分享/提示，
+        // 避免呈现时序冲突被吞（点了没反应假象）
+        let url = store.makeBackup(includesPrivate: includesPrivate)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            if let url {
+                shareFile = ShareFileItem(url: url)
+            } else {
+                resultMessage = "备份失败，请重试。"
+            }
         }
     }
 
     private func performRestore(_ url: URL) {
+        // 从覆盖确认 alert 里触发：结果提示延迟到 alert 关闭后，
+        // 保证恢复成功/失败必有可见反馈
+        let message: String
         do {
-            resultMessage = try store.restoreBackup(from: url)
+            message = try store.restoreBackup(from: url)
             loadAvatar()
         } catch {
-            resultMessage = "恢复失败：\(error.localizedDescription)"
+            message = "恢复失败：\(error.localizedDescription)"
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            resultMessage = message
         }
     }
 }
