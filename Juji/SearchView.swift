@@ -6,19 +6,7 @@ struct SearchView: View {
     @State private var query = ""
     @State private var path: [UUID] = []
 
-    private var results: [Note] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return [] }
-        return store.sortedNotes.filter { note in
-            if note.isEmptyContent { return false }
-            if note.displayTitle.lowercased().contains(q) { return true }
-            if note.body.lowercased().contains(q) { return true }
-            if note.todos.contains(where: { $0.text.lowercased().contains(q) }) { return true }
-            return note.tagIDs.contains { tagID in
-                store.tag(id: tagID)?.name.lowercased().contains(q) == true
-            }
-        }
-    }
+    private var results: [Note] { store.searchNotes(query: query) }
 
     var body: some View {
         NavigationStack(path: $path) {
