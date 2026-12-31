@@ -1,12 +1,15 @@
 import SwiftUI
 import PhotosUI
+import UIKit
 
 /// 编辑页：打开就能写、自动保存无保存键。
 /// 链接识别方式（稳妥实现）：正文保持纯文字 TextEditor，下方用 NSDataDetector
 /// 检出链接单独列出可点开——不做富文本编辑器，避免光标/选区问题。
 struct NoteEditorView: View {
     @EnvironmentObject private var store: NoteStore
+    @Environment(\.dismiss) private var dismiss
     let noteID: UUID
+    var scope: NoteScope = .normal
 
     @FocusState private var bodyFocused: Bool
     @FocusState private var newTodoFocused: Bool
@@ -20,11 +23,13 @@ struct NoteEditorView: View {
     }
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var showTagSheet = false
-    @State private var showPrivatePlaceholder = false
+    @State private var showTransferConfirm = false
+    @State private var transferError: String?
+    @State private var copiedToast = false
     @State private var fullscreenImage: FullscreenImageItem?
     @State private var newTodoText = ""
 
-    private var note: Note? { store.note(id: noteID) }
+    private var note: Note? { store.note(id: noteID, scope: scope) }
 
     private var bodyBinding: Binding<String> {
         Binding(
@@ -32,7 +37,7 @@ struct NoteEditorView: View {
             set: { newValue in
                 guard var n = note else { return }
                 n.body = newValue
-                store.update(n)
+                store.update(n, scope: scope)
             })
     }
 
@@ -41,15 +46,42 @@ struct NoteEditorView: View {
             if let note {
                 editor(note: note)
             } else {
-                Color(.systemGroupedBackground).ignoresSafeArea()
+                missingNoteView
+            }
+        }
+        .overlay(alignment: .top) {
+            if copiedToast {
+                Text("已复制")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .glassCapsule()
+                    .padding(.top, 8)
+                    .transition(.opacity)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text("\(note?.wordCount ?? 0) 字")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if scope == .privateNote {
+                    Label("私密 · \(note?.wordCount ?? 0) 字", systemImage: "lock.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("\(note?.wordCount ?? 0) 字")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if scope == .privateNote {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        copyBody()
+                    } label: {
+                        Label("复制正文", systemImage: "doc.on.doc")
+                    }
+                    .disabled(note?.body.isEmpty != false)
+                }
             }
         }
         .onAppear {
@@ -58,16 +90,31 @@ struct NoteEditorView: View {
             }
         }
         .onDisappear {
-            store.cleanupIfEmpty(id: noteID)
+            // 只落盘不清空笔记：切 tab 也会触发 onDisappear，
+            // 在这里删空笔记会导致切回来编辑页找不到 note 变白屏。
+            // 空笔记清理由列表层在 path 为空（真正返回列表）时做。
             store.flush()
         }
-        .alert("私密笔记 M2 到来", isPresented: $showPrivatePlaceholder) {
-            Button("知道了", role: .cancel) {}
+        .alert(scope == .privateNote ? "转回普通笔记？" : "转到私密？",
+               isPresented: $showTransferConfirm) {
+            Button("取消", role: .cancel) {}
+            Button(scope == .privateNote ? "转回普通" : "转私密") {
+                performTransfer()
+            }
         } message: {
-            Text("转私密会在 M2 随面容解锁一起做好。")
+            Text(scope == .privateNote
+                 ? "转回后这篇会出现在普通笔记列表，不再加密存储。"
+                 : "转入后从普通列表消失，加密存储，需面容解锁才能查看。")
+        }
+        .alert("操作未完成", isPresented: Binding(
+            get: { transferError != nil },
+            set: { if !$0 { transferError = nil } })) {
+            Button("知道了", role: .cancel) { transferError = nil }
+        } message: {
+            Text(transferError ?? "")
         }
         .sheet(isPresented: $showTagSheet) {
-            TagPickerSheet(noteID: noteID)
+            TagPickerSheet(noteID: noteID, scope: scope)
                 .environmentObject(store)
         }
         .fullScreenCover(item: $fullscreenImage) { item in
@@ -93,7 +140,7 @@ struct NoteEditorView: View {
                                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .overlay(alignment: .topLeading) {
                             if note.body.isEmpty {
-                                Text("随手记点什么…")
+                                Text(scope == .privateNote ? "私密笔记，加密存储…" : "随手记点什么…")
                                     .foregroundStyle(.tertiary)
                                     .padding(.horizontal, 17)
                                     .padding(.vertical, 20)
@@ -130,6 +177,58 @@ struct NoteEditorView: View {
             toolBar(note: note)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
+        }
+    }
+
+
+    /// note 不存在时的兜底（已被转走/删除，或私密已锁定）：不白屏，给返回路。
+    private var missingNoteView: some View {
+        ZStack {
+            Color(.systemGroupedBackground).ignoresSafeArea()
+            VStack(spacing: 14) {
+                Image(systemName: scope == .privateNote && !store.isPrivateUnlocked
+                      ? "lock.fill" : "note.text")
+                    .font(.system(size: 40, weight: .light))
+                    .foregroundStyle(.blue.opacity(0.55))
+                Text(scope == .privateNote && !store.isPrivateUnlocked
+                     ? "私密已锁定\n返回后用面容解锁查看"
+                     : "这篇笔记已不存在\n可能已被转走或删除")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button {
+                    dismiss()
+                } label: {
+                    Text("返回列表")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.blue)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                }
+                .glassCapsule(interactive: true)
+            }
+            .padding(24)
+        }
+    }
+
+    private func performTransfer() {
+        let error = scope == .privateNote
+            ? store.transferToNormal(id: noteID)
+            : store.transferToPrivate(id: noteID)
+        if let error {
+            transferError = error
+        } else {
+            dismiss()
+        }
+    }
+
+    private func copyBody() {
+        guard let note, !note.body.isEmpty else { return }
+        UIPasteboard.general.string = note.body
+        withAnimation { copiedToast = true }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            withAnimation { copiedToast = false }
         }
     }
 
@@ -198,7 +297,7 @@ struct NoteEditorView: View {
     private func removeImage(name: String) {
         guard var n = note else { return }
         n.imageNames.removeAll { $0 == name }
-        store.update(n)
+        store.update(n, scope: scope)
         store.deleteImage(noteID: noteID, name: name)
     }
 
@@ -210,7 +309,7 @@ struct NoteEditorView: View {
                    let name = store.saveImage(data: data, noteID: noteID),
                    var n = note {
                     n.imageNames.append(name)
-                    store.update(n)
+                    store.update(n, scope: scope)
                 }
             }
             pickerItems = []
@@ -274,7 +373,7 @@ struct NoteEditorView: View {
                 guard var n = note,
                       let idx = n.todos.firstIndex(where: { $0.id == id }) else { return }
                 n.todos[idx].text = newValue
-                store.update(n)
+                store.update(n, scope: scope)
             })
     }
 
@@ -282,7 +381,7 @@ struct NoteEditorView: View {
         let text = newTodoText.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty, var n = note else { return }
         n.todos.append(TodoItem(text: text))
-        store.update(n)
+        store.update(n, scope: scope)
         newTodoText = ""
     }
 
@@ -291,13 +390,13 @@ struct NoteEditorView: View {
               let idx = n.todos.firstIndex(where: { $0.id == id }) else { return }
         n.todos[idx].isDone.toggle()
         n.todos[idx].doneAt = n.todos[idx].isDone ? Date() : nil
-        store.update(n)
+        store.update(n, scope: scope)
     }
 
     private func removeTodo(id: UUID) {
         guard var n = note else { return }
         n.todos.removeAll { $0.id == id }
-        store.update(n)
+        store.update(n, scope: scope)
     }
 
     // MARK: - 标签行
@@ -351,7 +450,7 @@ struct NoteEditorView: View {
             }
 
             Button {
-                store.togglePin(id: noteID)
+                store.togglePin(id: noteID, scope: scope)
             } label: {
                 toolIcon(note.isPinned ? "pin.fill" : "pin",
                          label: "置顶",
@@ -359,9 +458,10 @@ struct NoteEditorView: View {
             }
 
             Button {
-                showPrivatePlaceholder = true
+                showTransferConfirm = true
             } label: {
-                toolIcon("lock", label: "转私密")
+                toolIcon(scope == .privateNote ? "lock.open" : "lock",
+                         label: scope == .privateNote ? "转普通" : "转私密")
             }
 
             Button {
@@ -395,7 +495,7 @@ struct NoteEditorView: View {
         if n.isDiary && n.diaryDate == nil {
             n.diaryDate = n.createdAt
         }
-        store.update(n)
+        store.update(n, scope: scope)
     }
 }
 
@@ -430,12 +530,13 @@ struct TagPickerSheet: View {
     @EnvironmentObject private var store: NoteStore
     @Environment(\.dismiss) private var dismiss
     let noteID: UUID
+    var scope: NoteScope = .normal
 
     @State private var newTagName = ""
     @State private var renamingTag: Tag?
     @State private var renameText = ""
 
-    private var note: Note? { store.note(id: noteID) }
+    private var note: Note? { store.note(id: noteID, scope: scope) }
 
     var body: some View {
         NavigationStack {
@@ -524,6 +625,6 @@ struct TagPickerSheet: View {
         } else {
             n.tagIDs.append(tag.id)
         }
-        store.update(n)
+        store.update(n, scope: scope)
     }
 }
