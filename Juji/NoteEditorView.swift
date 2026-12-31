@@ -144,6 +144,10 @@ struct NoteEditorView: View {
                             }
                         }
 
+                    if note.isDiary {
+                        diaryDateRow(note: note)
+                    }
+
                     let links = Self.detectLinks(in: note.body)
                     if !links.isEmpty {
                         linksSection(links)
@@ -470,7 +474,7 @@ struct NoteEditorView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .glassCapsule()
+        .floatingMaterial(in: Capsule())
     }
 
     private func toolIcon(_ systemName: String, label: String, active: Bool = false) -> some View {
@@ -484,6 +488,28 @@ struct NoteEditorView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 4)
         .contentShape(Rectangle())
+    }
+
+    /// 日记日期可改（M4，规格 diaryDate 默认创建日、可改）。
+    private func diaryDateRow(note: Note) -> some View {
+        HStack(spacing: 8) {
+            Label("日记日期", systemImage: "calendar")
+                .font(.subheadline)
+                .foregroundStyle(.blue)
+            Spacer()
+            DatePicker("", selection: Binding(
+                get: { note.diaryDate ?? note.createdAt },
+                set: { newDate in
+                    guard var n = self.note else { return }
+                    n.diaryDate = newDate
+                    store.update(n, scope: scope)
+                }), displayedComponents: .date)
+                .labelsHidden()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func toggleDiary() {
