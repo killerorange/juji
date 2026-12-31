@@ -4,7 +4,7 @@ import SwiftUI
 struct SearchView: View {
     @EnvironmentObject private var store: NoteStore
     @State private var query = ""
-    @State private var editingID: UUID?
+    @State private var path: [UUID] = []
 
     private var results: [Note] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -21,7 +21,7 @@ struct SearchView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ZStack {
                 Color(.systemGroupedBackground).ignoresSafeArea()
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -35,7 +35,7 @@ struct SearchView: View {
                         ForEach(results) { note in
                             NoteCardView(note: note)
                                 .contentShape(Rectangle())
-                                .onTapGesture { editingID = note.id }
+                                .onTapGesture { path.append(note.id) }
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
                                 .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
@@ -48,7 +48,7 @@ struct SearchView: View {
             .navigationTitle("搜索")
             .tabTitleDisplayMode()
             .searchable(text: $query, prompt: "搜索笔记")
-            .navigationDestination(item: $editingID) { id in
+            .navigationDestination(for: UUID.self) { id in
                 NoteEditorView(noteID: id)
             }
         }
