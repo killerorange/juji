@@ -20,6 +20,17 @@ extension View {
         glassSurface(in: Capsule(), interactive: interactive)
     }
 
+    /// 底栏附近的浮动控件改用普通材质（M4 排查底栏闪动）：
+    /// 液态玻璃与底栏玻璃相邻时可能互相形变/重采样，先隔离这一变量。
+    func floatingMaterial<S: Shape>(in shape: S) -> some View {
+        self
+            .background(.ultraThinMaterial, in: shape)
+            .overlay {
+                shape.stroke(Color.primary.opacity(0.14), lineWidth: 0.75)
+            }
+            .shadow(color: Color.black.opacity(0.10), radius: 8, y: 3)
+    }
+
     /// Tab 页大标题（照橘听/橘读）：iOS 26 inlineLarge 紧贴状态栏下方。
     func tabTitleDisplayMode() -> some View {
         self.toolbarTitleDisplayMode(.inlineLarge)
