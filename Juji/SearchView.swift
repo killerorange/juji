@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 搜索页：搜标题/正文/标签名（私密 M2 前不存在，未解锁不搜的口径届时落实）。
+/// 搜索页：只搜普通笔记（私密不进搜索结果，解锁与否都不搜）。
 struct SearchView: View {
     @EnvironmentObject private var store: NoteStore
     @State private var query = ""
@@ -50,6 +50,11 @@ struct SearchView: View {
             .searchable(text: $query, prompt: "搜索笔记")
             .navigationDestination(for: UUID.self) { id in
                 NoteEditorView(noteID: id)
+            }
+            .onChange(of: path) { _, newPath in
+                if newPath.isEmpty {
+                    store.cleanupEmptyNotes(scope: .normal)
+                }
             }
         }
     }
