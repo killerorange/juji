@@ -10,7 +10,6 @@
 		BB0000000000000000000011 /* JujiApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000021 /* JujiApp.swift */; };
 		BB0000000000000000000012 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000022 /* ContentView.swift */; };
 		BB0000000000000000000014 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000025 /* SettingsView.swift */; };
-		BB0000000000000000000015 /* Probes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000026 /* Probes.swift */; };
 		BB0000000000000000000016 /* GlassStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000027 /* GlassStyle.swift */; };
 		BB0000000000000000000013 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000023 /* Assets.xcassets */; };
 		BB0000000000000000000017 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000000000000000000002A /* Models.swift */; };
@@ -48,7 +47,6 @@
 		BB0000000000000000000021 /* JujiApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JujiApp.swift; sourceTree = "<group>"; };
 		BB0000000000000000000022 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		BB0000000000000000000025 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
-		BB0000000000000000000026 /* Probes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Probes.swift; sourceTree = "<group>"; };
 		BB0000000000000000000027 /* GlassStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassStyle.swift; sourceTree = "<group>"; };
 		BB0000000000000000000023 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB0000000000000000000029 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -110,7 +108,6 @@
 				BB0000000000000000000021 /* JujiApp.swift */,
 				BB0000000000000000000022 /* ContentView.swift */,
 				BB0000000000000000000025 /* SettingsView.swift */,
-				BB0000000000000000000026 /* Probes.swift */,
 				BB0000000000000000000027 /* GlassStyle.swift */,
 				BB000000000000000000002A /* Models.swift */,
 				BB000000000000000000002B /* NoteStore.swift */,
@@ -288,7 +285,6 @@
 				BB0000000000000000000011 /* JujiApp.swift in Sources */,
 				BB0000000000000000000012 /* ContentView.swift in Sources */,
 				BB0000000000000000000014 /* SettingsView.swift in Sources */,
-				BB0000000000000000000015 /* Probes.swift in Sources */,
 				BB0000000000000000000016 /* GlassStyle.swift in Sources */,
 				BB000000000000000000001B /* SearchView.swift in Sources */,
 				BB000000000000000000001A /* NoteEditorView.swift in Sources */,
@@ -363,7 +359,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ENABLE_TESTABILITY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Juji/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "橘记";
@@ -377,7 +373,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.5;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.killerorange.juji;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -391,7 +387,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Juji/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "橘记";
@@ -405,7 +401,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.5;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.killerorange.juji;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -420,7 +416,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Juji.app/Juji";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				SDKROOT = iphoneos;
@@ -430,7 +426,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.5;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.killerorange.juji.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
@@ -444,7 +440,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Juji.app/Juji";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				SDKROOT = iphoneos;
@@ -454,7 +450,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.5;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.killerorange.juji.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
@@ -467,7 +463,7 @@
 			buildSettings = {
 				TEST_TARGET_NAME = Juji;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				SDKROOT = iphoneos;
@@ -477,7 +473,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.5;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.killerorange.juji.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
@@ -490,7 +486,7 @@
 			buildSettings = {
 				TEST_TARGET_NAME = Juji;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				SDKROOT = iphoneos;
@@ -500,7 +496,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.5;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.killerorange.juji.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
