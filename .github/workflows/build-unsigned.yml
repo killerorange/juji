@@ -67,11 +67,16 @@ jobs:
           test -n "$UDID"
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b || true
+          xcodebuild build-for-testing \
+            -project Juji.xcodeproj \
+            -scheme Juji \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath build-test \
+            2>&1 | tee test-build.log
           xcrun simctl io "$UDID" recordVideo --codec=h264 --force ui-test-recording.mp4 &
           echo $! > record.pid
-          sleep 2
           set +e
-          xcodebuild test \
+          xcodebuild test-without-building \
             -project Juji.xcodeproj \
             -scheme Juji \
             -destination "platform=iOS Simulator,id=$UDID" \
@@ -103,6 +108,7 @@ jobs:
             TestResults.xcresult
             screenshots
             test.log
+            test-build.log
             ui-test-recording.mp4
           retention-days: 14
           if-no-files-found: ignore
